@@ -1,0 +1,2998 @@
+# OSI (Open Semantic Interchange / Apache Ossie) 0.1.1 semantic model for foodservice_sales_margin.
+# Rendered from metadata/catalog.yaml. Validated against scripts/schemas/osi-0.1.1.schema.json.
+# Expressions use ANSI_SQL (0.1.1 has no BigQuery dialect). Extra semantics (additivity,
+# classification, glossary, hierarchies, NLQs) are in custom_extensions[COMMON].data as JSON.
+version: 0.1.1
+semantic_model:
+- name: foodservice_sales_margin
+  description: 'Foodservice Sales & Margin Analytics. Synthetic invoice-line sales and monthly plan data
+    for a broadline foodservice distributor, in a star schema of two facts (fact_sales, fact_sales_plan)
+    and seven dimensions (date with a July-June fiscal calendar, operating company, distribution site,
+    category, product, customer, supplier). It covers fiscal years FY2024 to FY2026 (2023-07-01 to 2026-06-30)
+    for 23 operating companies in three business segments, with about $309M of Net Sales and 4.2M cases
+    in FY2026. It answers revenue, gross profit, margin, volume, private-label mix, customer-type, supplier
+    and plan-versus-actual questions by organization, product, customer and fiscal period. The data lives
+    in BigQuery (atscale-sales-demo.foodservice_sales_margin_demo) behind an AtScale SML model; this catalog
+    was backfilled from that model and its README without access to the data. Distribution executives,
+    category managers and sales leaders need one governed definition of Net Sales, Gross Profit, Gross
+    Profit % and Cases Sold across BI tools and AI agents. Margin is the key lever: protein deflation,
+    customer mix (Local vs National), private-label penetration and regional execution all move it, and
+    plan-versus-actual reviews happen by region and fiscal period.'
+  ai_context:
+    instructions: 'Current period is 2026-06-30. Resolve ''this year'', ''current'', ''latest'' and ''YTD''
+      against FY2026 (2025-07-01 to 2026-06-30), the last fiscal year in the data, not today''s date.
+      ''Last year'' = FY2025. Fiscal years run July-June and are named by their ending year. H1 = fiscal
+      quarters 1-2 (July-December), H2 = quarters 3-4 (January-June). Compute Net Sales as SUM(gross_sales_amount
+      - discount_amount - return_amount), Gross Profit as that minus SUM(cogs_amount), and Cases Sold
+      as SUM(cases_shipped - cases_returned). Compute Gross Profit % as SUM(gross profit) / SUM(net sales)
+      at the grain of the answer. Never average line margins and never divide by gross sales. Reach operating
+      company, region and business segment for actuals through fact_sales.site_id -> dim_site.opco_id
+      -> dim_operating_company, as the model does. Group regions by (business_segment, region): Midwest,
+      Southeast and West exist in two segments. Compare plan only at operating company / region / segment
+      x category x fiscal period or above. Aggregate actuals and plan separately to that grain, then join.
+      Private label = dim_product.brand_type <> ''National Brand''. Refer to operating companies by opco_code
+      in shared output; the stored OpCo, site, brand-type, order-channel and segment labels carry a company
+      brand. In the AtScale model, use Gross Profit % Prior Year / Change vs PY with Fiscal Year; at Fiscal
+      Quarter or Period they currently fail, so compare two fiscal years with Fiscal Quarter Number as
+      a filter instead. Averaging line-level margins gives about 18.58% for FY2026 instead of the governed
+      17.78%. Divide summed Gross Profit by summed Net Sales. Grouping by region alone merges the U.S.
+      and chain-distribution regions that share a name. Group by business_segment and region together.
+      Joining fact_sales to fact_sales_plan on operating company and date fans out both sides and multiplies
+      plan. Aggregate each fact to the comparison grain first, then join. Slicing plan by site, product,
+      customer, supplier or order channel in the model returns the parent plan value repeated. Keep plan
+      at OpCo x category x fiscal period or above. Prior-year calcs (Net Sales Prior Year, Gross Profit
+      % Prior Year, Change vs PY) error on demo2 at Fiscal Quarter and Fiscal Period. Query them at Fiscal
+      Year, or compute both years'' Gross Profit % with a Fiscal Quarter Number filter.'
+    examples:
+    - What were Net Sales, Gross Profit and Gross Profit % by operating company in FY2026?
+    - How did Gross Profit % for protein categories in FY2026 compare with FY2025?
+    - What share of cases sold is private label, and how does its Gross Profit % compare with national
+      brands, by fiscal year?
+    - How do Local and National customers compare on Gross Profit % and Net Sales per case in each business
+      segment in FY2026?
+    - Which region had the largest Gross Profit % decline in the second half of FY2026 versus the same
+      period of FY2025, and which operating company and customer type drove it?
+    - How did Net Sales and Gross Profit compare with plan by region in the second half of FY2026?
+  datasets:
+  - name: dim_date
+    source: atscale-sales-demo.foodservice_sales_margin_demo.dim_date
+    unique_keys:
+    - - date_key
+    description: 'Calendar day dimension with both a July-June fiscal calendar and a January-December
+      calendar. The fiscal year is named by the calendar year in which it ends (FY2026 = 2025-07-01 to
+      2026-06-30). Both facts join here at the day level: sales on invoice_date_key, plan on plan_month_key
+      (the first day of each fiscal period). Grain: one row per calendar day.'
+    ai_context:
+      instructions: 'Gives every sales and plan number a shared time axis so fiscal-year, quarter, period
+        and calendar rollups and year-over-year comparisons line up across actuals and plan. No declared
+        primary key in the source; uniqueness of the natural key has not been verified. Row count unknown:
+        no data or profile was available to this backfill.'
+      synonyms:
+      - calendar
+      - date dimension
+      - fiscal calendar
+    fields:
+    - name: date_key
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: date_key
+      dimension:
+        is_time: false
+      label: Date Key
+      description: Surrogate key of the calendar day (an integer, by its use as plan_month_key most likely
+        YYYYMMDD). fact_sales.invoice_date_key and fact_sales_plan.plan_month_key join to it; it is the
+        key of the Day level in both the Fiscal Calendar and Calendar hierarchies.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "identifier", "semantic_role": "key", "nullable":
+          false, "hierarchy": {"name": "Fiscal Calendar", "level": "Day"}, "classification": {"pii": "none",
+          "sensitivity": "internal"}, "quality_checks": ["not_null", "unique"]}'
+    - name: full_date
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: full_date
+      dimension:
+        is_time: true
+      label: Date
+      description: The calendar date this row describes. It is the display name of the Day level in the
+        semantic model.
+      ai_context:
+        synonyms:
+        - date
+        - day
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "DATE", "logical_type": "date", "semantic_role": "time", "nullable": false,
+          "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: day_of_week_num
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: day_of_week_num
+      dimension:
+        is_time: false
+      label: Day of Week Number
+      description: Number of the weekday within the week. The convention (which day is 1) is not documented
+        in the SML; sort by it rather than relying on specific values.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "integer", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: day_of_week_name
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: day_of_week_name
+      dimension:
+        is_time: false
+      label: Day of Week
+      description: Weekday name (Monday to Sunday); the model's Day of Week attribute.
+      ai_context:
+        synonyms:
+        - weekday
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: is_weekend
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: is_weekend
+      dimension:
+        is_time: false
+      label: Is Weekend
+      description: True when the date falls on a Saturday or Sunday. The model shows it as the Weekday
+        or Weekend attribute (weekend_flag).
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "BOOL", "logical_type": "boolean", "semantic_role": "flag", "nullable": false,
+          "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: week_start_date
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: week_start_date
+      dimension:
+        is_time: true
+      label: Week Start Date
+      description: First day of the week that contains the date. Not used by the semantic model.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "DATE", "logical_type": "date", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: calendar_month_num
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: calendar_month_num
+      dimension:
+        is_time: false
+      label: Calendar Month Number
+      description: Calendar month number, 1 = January to 12 = December.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "integer", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: calendar_month_name
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: calendar_month_name
+      dimension:
+        is_time: false
+      label: Calendar Month Name
+      description: Calendar month name (January to December); the model's Month Name attribute.
+      ai_context:
+        synonyms:
+        - month name
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: calendar_quarter
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: calendar_quarter
+      dimension:
+        is_time: false
+      label: Calendar Quarter Number
+      description: Calendar quarter number 1-4 (Q1 = January-March).
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "integer", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: calendar_year
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: calendar_year
+      dimension:
+        is_time: false
+      label: Calendar Year
+      description: Calendar year (January-December); top level of the Calendar hierarchy.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "integer", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Calendar", "level": "Calendar Year"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: year_month
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: year_month
+      dimension:
+        is_time: false
+      label: Year-Month
+      description: Calendar month as a sortable text key (the key of the model's Calendar Month level;
+        its exact format, likely 'YYYY-MM', is not documented in the SML).
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Calendar", "level": "Calendar Month"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: month_start_date
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: month_start_date
+      dimension:
+        is_time: true
+      label: Month Start Date
+      description: First day of the calendar month that contains the date. Not used by the semantic model.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "DATE", "logical_type": "date", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: fiscal_year
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: fiscal_year
+      dimension:
+        is_time: false
+      label: Fiscal Year
+      description: Fiscal year July-June, named by its ending year (2026 = 2025-07-01 to 2026-06-30).
+        Key of the Fiscal Year level; the data covers 2024-2026.
+      ai_context:
+        instructions: dim_date may hold days outside the fact window; the allowed values list the fiscal
+          years seen through the model (FY2024-FY2026).
+        synonyms:
+        - FY
+        examples:
+        - '2024: 2023-07-01 to 2024-06-30'
+        - '2025: 2024-07-01 to 2025-06-30'
+        - '2026: 2025-07-01 to 2026-06-30 (latest, current year)'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "integer", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Fiscal Calendar", "level": "Fiscal Year"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "accepted_values"]}'
+    - name: fiscal_year_label
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: fiscal_year_label
+      dimension:
+        is_time: false
+      label: Fiscal Year Label
+      description: Display label of the fiscal year, for example 'FY2026'. Filter on this text in the
+        AtScale model (the Fiscal Year attribute returns it).
+      ai_context:
+        examples:
+        - FY2024
+        - FY2025
+        - FY2026
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: fiscal_quarter
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: fiscal_quarter
+      dimension:
+        is_time: false
+      label: Fiscal Quarter Number
+      description: Quarter number within the fiscal year, 1-4 (Q1 = July-September, Q3 = January-March).
+        Q3+Q4 = the second half (H2) of the fiscal year.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "integer", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: fiscal_quarter_label
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: fiscal_quarter_label
+      dimension:
+        is_time: false
+      label: Fiscal Quarter
+      description: Fiscal quarter label, for example 'FY2026 Q3' (= January-March 2026). Key and name
+        of the Fiscal Quarter level.
+      ai_context:
+        examples:
+        - FY2024 Q1
+        - FY2026 Q3
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Fiscal Calendar", "level": "Fiscal Quarter"}, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: fiscal_month_num
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: fiscal_month_num
+      dimension:
+        is_time: false
+      label: Fiscal Period Number
+      description: Period (month) number within the fiscal year, 1 = July to 12 = June.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "integer", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: fiscal_period_label
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: fiscal_period_label
+      dimension:
+        is_time: false
+      label: Fiscal Period
+      description: Fiscal period label, for example 'FY2026 P07' (= January 2026). Key and name of the
+        Fiscal Period level.
+      ai_context:
+        examples:
+        - FY2024 P01
+        - FY2026 P07
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Fiscal Calendar", "level": "Fiscal Period"}, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: prior_fiscal_year
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: dim_date.fiscal_year - 1
+      dimension:
+        is_time: false
+      label: Prior Fiscal Year
+      description: Fiscal year minus one; the model's parallel-period key for prior-year calculations
+        at Fiscal Quarter and Fiscal Period.
+      ai_context:
+        instructions: On demo2 (2026-11-26) prior-year calcs fail at Fiscal Quarter and Fiscal Period
+          with an INT64 vs STRING comparison error, most likely because this integer key is matched against
+          the text quarter/period keys.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "integer", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"],
+          "derivation": "SML calculated column on dim_date: fiscal_year - 1.", "derived": true}'
+    - name: prior_calendar_year
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: dim_date.calendar_year - 1
+      dimension:
+        is_time: false
+      label: Prior Calendar Year
+      description: Calendar year minus one; the parallel-period key for the Calendar hierarchy.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "integer", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"],
+          "derivation": "SML calculated column on dim_date: calendar_year - 1.", "derived": true}'
+    - name: calendar_quarter_key
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: dim_date.calendar_year * 10 + dim_date.calendar_quarter
+      dimension:
+        is_time: false
+      label: Calendar Quarter Key
+      description: Sortable calendar quarter key, year x 10 + quarter (e.g. 20261); key of the Calendar
+        Quarter level.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "integer", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Calendar", "level": "Calendar Quarter"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null"], "derivation": "SML calculated
+          column: calendar_year * 10 + calendar_quarter.", "derived": true}'
+    - name: calendar_quarter_label
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: CONCAT(CAST(dim_date.calendar_year AS STRING), ' Q', CAST(dim_date.calendar_quarter
+            AS STRING))
+      dimension:
+        is_time: false
+      label: Calendar Quarter Label
+      description: Calendar quarter display label, for example '2026 Q1'.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"],
+          "derivation": "SML calculated column: calendar year, '' Q'', quarter number.", "derived": true}'
+    - name: calendar_month_label
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: CONCAT(dim_date.calendar_month_name, ' ', CAST(dim_date.calendar_year AS STRING))
+      dimension:
+        is_time: false
+      label: Calendar Month Label
+      description: Calendar month display label, for example 'January 2026'.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"],
+          "derivation": "SML calculated column: month name, space, calendar year.", "derived": true}'
+    - name: weekend_flag
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: CASE WHEN dim_date.is_weekend THEN 'Weekend' ELSE 'Weekday' END
+      dimension:
+        is_time: false
+      label: Weekday or Weekend
+      description: 'Readable weekend flag: ''Weekend'' or ''Weekday''.'
+      ai_context:
+        examples:
+        - 'Weekday: Monday-Friday'
+        - 'Weekend: Saturday or Sunday'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null",
+          "accepted_values"], "derivation": "SML calculated column over is_weekend.", "derived": true}'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Date", "role": "dimension", "scd_type": 0, "grain": "one row per calendar day",
+        "time_column": "full_date", "refresh_cadence": "static synthetic demo data, FY2024-FY2026", "lineage":
+        {"source_file": "BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_date (no CSV in
+        this bundle)", "generator": "not in this bundle (the original demo-data bundle archive is referenced
+        by the SML README but is not in the repo)", "method": "Synthetic foodservice-distribution data
+        from a demo-data bundle generator; the semantic model was built on it. Column meanings come from
+        the SML datasets, dimensions and metrics and the model README."}, "tags": ["dimension"]}'
+  - name: dim_operating_company
+    source: atscale-sales-demo.foodservice_sales_margin_demo.dim_operating_company
+    unique_keys:
+    - - opco_id
+    description: 'Operating companies (OpCos), the distribution business units that sell to customers,
+      with their business segment, region, country and headquarters city. 23 OpCos have sales in FY2026
+      across three business segments: U.S. Foodservice, International Foodservice and a chain-distribution
+      segment that serves national restaurant chains. The plan fact joins here directly; the sales fact
+      reaches it through dim_site. Grain: one row per operating company (OpCo).'
+    ai_context:
+      instructions: 'Supports the Business Segment > Region > Operating Company > Site rollup for sales,
+        margin and plan-versus-actual comparisons. No declared primary key in the source; uniqueness of
+        the natural key has not been verified. Row count unknown: no data or profile was available to
+        this backfill.'
+      synonyms:
+      - OpCo
+      - operating company
+      - business unit
+    fields:
+    - name: opco_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: opco_id
+      dimension:
+        is_time: false
+      label: OpCo ID
+      description: Surrogate key of the operating company. dim_site.opco_id and fact_sales_plan.opco_id
+        join to it; it is the key of the Operating Company level.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "identifier", "semantic_role": "key", "nullable":
+          false, "hierarchy": {"name": "Organization", "level": "Operating Company"}, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "unique"]}'
+    - name: opco_code
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: opco_code
+      dimension:
+        is_time: false
+      label: OpCo Code
+      description: Three-digit operating company code stored as text, for example '001'. U.S. Foodservice
+        OpCos are 001-016, International 101-104 and the chain-distribution segment 201-203. Use it to
+        name an OpCo in shared material.
+      ai_context:
+        examples:
+        - '001'
+        - '010'
+        - '101'
+        - '201'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: opco_name
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: opco_name
+      dimension:
+        is_time: false
+      label: Operating Company
+      description: Operating company display name; name column of the Operating Company level. The stored
+        names carry the distributor's brand plus a city or region.
+      ai_context:
+        instructions: The stored names contain a company brand; refer to OpCos by opco_code in customer-facing
+          material.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "name", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: business_segment
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: business_segment
+      dimension:
+        is_time: false
+      label: Business Segment
+      description: 'Reporting segment of the OpCo and top level of the Organization hierarchy: ''U.S.
+        Foodservice'', ''International Foodservice'', and a third value for the chain-distribution segment
+        (national restaurant chains, structurally lower margin, about 7.7% Gross Profit % in FY2026).
+        The third value''s stored label is a company brand, so it is not repeated here: select it as business_segment
+        NOT IN (''U.S. Foodservice'', ''International Foodservice'').'
+      ai_context:
+        examples:
+        - U.S. Foodservice
+        - International Foodservice
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Organization", "level": "Business Segment"}, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"], "values_complete":
+          false}'
+    - name: region
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: region
+      dimension:
+        is_time: false
+      label: Region
+      description: Sales region within the business segment. The model keys the Region level on (business_segment,
+        region) because the same region name (Midwest, Southeast, West) exists in more than one segment;
+        group by both columns. The Region Name attribute slices across segments.
+      ai_context:
+        examples:
+        - 'Northeast: U.S. Northeast'
+        - 'Southeast: U.S. Southeast (also a chain-distribution region)'
+        - 'Midwest: U.S. Midwest (also a chain-distribution region)'
+        - 'Southwest: U.S. Southwest'
+        - 'West: U.S. West (also a chain-distribution region)'
+        - 'Canada: International: Canada'
+        - 'UK & Ireland: International: United Kingdom and Ireland'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Organization", "level": "Region"}, "classification": {"pii": "none",
+          "sensitivity": "internal"}, "quality_checks": ["not_null", "accepted_values"]}'
+    - name: country
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: country
+      dimension:
+        is_time: false
+      label: Country
+      description: Country of the operating company.
+      ai_context:
+        examples:
+        - 'USA: USA'
+        - 'Canada: Canada'
+        - 'United Kingdom: United Kingdom'
+        - 'Ireland: Ireland'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null",
+          "accepted_values"]}'
+    - name: city
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: city
+      dimension:
+        is_time: false
+      label: City
+      description: Headquarters city of the operating company. Not exposed in the semantic model.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          true, "classification": {"pii": "none", "sensitivity": "internal"}}'
+    - name: state_province
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: state_province
+      dimension:
+        is_time: false
+      label: State / Province
+      description: State or province of the operating company headquarters. Not exposed in the model (the
+        model's state_province attribute comes from dim_site).
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          true, "classification": {"pii": "none", "sensitivity": "internal"}}'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Operating Company", "role": "dimension", "scd_type": 1, "grain": "one row per
+        operating company (OpCo)", "refresh_cadence": "static synthetic demo data, FY2024-FY2026", "lineage":
+        {"source_file": "BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_operating_company
+        (no CSV in this bundle)", "generator": "not in this bundle (the original demo-data bundle archive
+        is referenced by the SML README but is not in the repo)", "method": "Synthetic foodservice-distribution
+        data from a demo-data bundle generator; the semantic model was built on it. Column meanings come
+        from the SML datasets, dimensions and metrics and the model README."}, "tags": ["dimension"]}'
+  - name: dim_site
+    source: atscale-sales-demo.foodservice_sales_margin_demo.dim_site
+    unique_keys:
+    - - site_id
+    description: 'Distribution sites (DCs). Each site belongs to exactly one operating company through
+      opco_id. The sales fact joins here on site_id, which is how the model reaches Operating Company,
+      Region and Business Segment for actuals. Grain: one row per distribution site (distribution center).'
+    ai_context:
+      instructions: 'Lowest level of the Organization hierarchy; supports site-type comparisons (broadline,
+        satellite, specialty meat and seafood, chain distribution). No declared primary key in the source;
+        uniqueness of the natural key has not been verified. Row count unknown: no data or profile was
+        available to this backfill.'
+      synonyms:
+      - DC
+      - distribution center
+      - site
+      - warehouse
+    fields:
+    - name: site_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: site_id
+      dimension:
+        is_time: false
+      label: Site ID
+      description: Surrogate key of the site; fact_sales.site_id joins to it. Key of the Site level.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "identifier", "semantic_role": "key", "nullable":
+          false, "hierarchy": {"name": "Organization", "level": "Site"}, "classification": {"pii": "none",
+          "sensitivity": "internal"}, "quality_checks": ["not_null", "unique"]}'
+    - name: site_code
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: site_code
+      dimension:
+        is_time: false
+      label: Site Code
+      description: Short code of the distribution site. Not exposed in the model.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: site_name
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: site_name
+      dimension:
+        is_time: false
+      label: Site
+      description: Display name of the site (operating company name plus a location or site type); name
+        column of the Site level.
+      ai_context:
+        instructions: Stored names contain a company brand; avoid them in customer-facing material.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "name", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: site_type
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: site_type
+      dimension:
+        is_time: false
+      label: Site Type
+      description: Type of distribution site.
+      ai_context:
+        examples:
+        - 'Broadline DC: Full-line distribution center'
+        - 'Satellite DC: Smaller satellite facility'
+        - 'Specialty Meat & Seafood: Specialty protein facility'
+        - 'Chain Distribution DC: Facility serving national chain accounts'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null",
+          "accepted_values"]}'
+    - name: opco_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: opco_id
+      dimension:
+        is_time: false
+      label: OpCo ID
+      description: Operating company that owns the site; joins to dim_operating_company.opco_id (the model's
+        snowflake link from Site to Operating Company).
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_operating_company", "column": "opco_id"}, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: city
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: city
+      dimension:
+        is_time: false
+      label: City
+      description: City of the site. Not exposed in the model.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          true, "classification": {"pii": "none", "sensitivity": "internal"}}'
+    - name: state_province
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: state_province
+      dimension:
+        is_time: false
+      label: State / Province
+      description: State or province code of the site, for example 'MA'. Exposed in the model as the state_province
+        attribute (added without a label or description).
+      ai_context:
+        examples:
+        - MA
+        - NJ
+        - PA
+        - GA
+        - FL
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          true, "classification": {"pii": "none", "sensitivity": "internal"}}'
+    - name: region
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: region
+      dimension:
+        is_time: false
+      label: Region
+      description: Region of the site. Not used by the model, which takes Region from dim_operating_company.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          true, "classification": {"pii": "none", "sensitivity": "internal"}}'
+    - name: country
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: country
+      dimension:
+        is_time: false
+      label: Country
+      description: Country of the site. Not used by the model.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          true, "classification": {"pii": "none", "sensitivity": "internal"}}'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Distribution Site", "role": "dimension", "scd_type": 1, "grain": "one row per
+        distribution site (distribution center)", "refresh_cadence": "static synthetic demo data, FY2024-FY2026",
+        "lineage": {"source_file": "BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_site
+        (no CSV in this bundle)", "generator": "not in this bundle (the original demo-data bundle archive
+        is referenced by the SML README but is not in the repo)", "method": "Synthetic foodservice-distribution
+        data from a demo-data bundle generator; the semantic model was built on it. Column meanings come
+        from the SML datasets, dimensions and metrics and the model README."}, "tags": ["dimension"]}'
+  - name: dim_category
+    source: atscale-sales-demo.foodservice_sales_margin_demo.dim_category
+    unique_keys:
+    - - category_id
+    description: 'Merchandise categories (e.g. Meat, Seafood, Produce) with their category group and a
+      protein flag. Products roll up to a category through dim_product.category_id; the plan fact joins
+      here directly, so plan is only meaningful at category level or above. Grain: one row per merchandise
+      category.'
+    ai_context:
+      instructions: 'Category and protein views of sales, margin and plan. No declared primary key in
+        the source; uniqueness of the natural key has not been verified. Row count unknown: no data or
+        profile was available to this backfill.'
+      synonyms:
+      - category
+      - merchandise category
+    fields:
+    - name: category_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: category_id
+      dimension:
+        is_time: false
+      label: Category ID
+      description: Surrogate key of the category; dim_product and fact_sales_plan join to it. Key of the
+        Category level.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "identifier", "semantic_role": "key", "nullable":
+          false, "hierarchy": {"name": "Product Category", "level": "Category"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "unique"]}'
+    - name: category_name
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: category_name
+      dimension:
+        is_time: false
+      label: Category
+      description: Merchandise category name; name column of the Category level. Eleven categories have
+        FY2026 sales.
+      ai_context:
+        synonyms:
+        - category
+        examples:
+        - 'Meat: Protein'
+        - 'Seafood: Protein'
+        - 'Poultry: Protein'
+        - 'Dairy & Eggs: Non-protein'
+        - 'Produce: Non-protein'
+        - 'Frozen Foods: Non-protein'
+        - 'Canned & Dry Grocery: Non-protein'
+        - 'Beverages: Non-protein'
+        - 'Paper & Disposables: Non-food'
+        - 'Chemicals & Janitorial: Non-food'
+        - 'Equipment & Smallwares: Non-food'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null",
+          "accepted_values"]}'
+    - name: category_group
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: category_group
+      dimension:
+        is_time: false
+      label: Category Group
+      description: Group of categories; top level of the Product Category hierarchy.
+      ai_context:
+        examples:
+        - 'Center of Plate: Center of Plate'
+        - 'Fresh: Fresh'
+        - 'Frozen: Frozen'
+        - 'Grocery: Grocery'
+        - 'Non-Food: Non-Food'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Product Category", "level": "Category Group"}, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "accepted_values"]}'
+    - name: is_protein
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: is_protein
+      dimension:
+        is_time: false
+      label: Is Protein
+      description: True for center-of-plate protein categories (Meat, Seafood, Poultry).
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "BOOL", "logical_type": "boolean", "semantic_role": "flag", "nullable": false,
+          "classification": {"pii": "none", "sensitivity": "internal"}, "glossary_terms": ["Protein"],
+          "quality_checks": ["not_null"]}'
+    - name: protein_flag
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: CASE WHEN dim_category.is_protein THEN 'Protein' ELSE 'Non-Protein' END
+      dimension:
+        is_time: false
+      label: Protein / Non-Protein
+      description: 'Readable protein flag on the category: ''Protein'' for Meat, Seafood and Poultry,
+        otherwise ''Non-Protein''.'
+      ai_context:
+        examples:
+        - 'Protein: Meat, Seafood, Poultry'
+        - 'Non-Protein: All other categories'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "glossary_terms": ["Protein"],
+          "quality_checks": ["not_null", "accepted_values"], "derivation": "SML calculated column over
+          is_protein.", "derived": true}'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Product Category", "role": "dimension", "scd_type": 1, "grain": "one row per merchandise
+        category", "refresh_cadence": "static synthetic demo data, FY2024-FY2026", "lineage": {"source_file":
+        "BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_category (no CSV in this bundle)",
+        "generator": "not in this bundle (the original demo-data bundle archive is referenced by the SML
+        README but is not in the repo)", "method": "Synthetic foodservice-distribution data from a demo-data
+        bundle generator; the semantic model was built on it. Column meanings come from the SML datasets,
+        dimensions and metrics and the model README."}, "tags": ["dimension"]}'
+  - name: dim_product
+    source: atscale-sales-demo.foodservice_sales_margin_demo.dim_product
+    unique_keys:
+    - - product_id
+    description: 'Products sold, each with an item number, description, brand, brand type (private label
+      or national brand), category, subcategory and pack size. The sales fact joins on product_id; the
+      product rolls up to dim_category through category_id. Grain: one row per product (item number).'
+    ai_context:
+      instructions: 'Category, subcategory and brand analysis, including the private-label (house brand)
+        mix. No declared primary key in the source; uniqueness of the natural key has not been verified.
+        Row count unknown: no data or profile was available to this backfill.'
+      synonyms:
+      - item
+      - SKU
+      - product
+    fields:
+    - name: product_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: product_id
+      dimension:
+        is_time: false
+      label: Product ID
+      description: Surrogate key of the product; fact_sales.product_id joins to it. Key of the Product
+        level of both product hierarchies.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "identifier", "semantic_role": "key", "nullable":
+          false, "hierarchy": {"name": "Product Category", "level": "Product"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "unique"]}'
+    - name: supc
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: supc
+      dimension:
+        is_time: false
+      label: Item Number
+      description: Distributor item number (seven digits stored as text, e.g. '4617682'); the model's
+        Item Number (SUPC) attribute.
+      ai_context:
+        synonyms:
+        - item number
+        - SUPC
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "identifier", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: product_description
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: product_description
+      dimension:
+        is_time: false
+      label: Product
+      description: Product description including pack, for example 'Beef Brisket Flat 2/10 lb'; name column
+        of the Product level.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "name", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: brand_name
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: brand_name
+      dimension:
+        is_time: false
+      label: Brand Name
+      description: Brand of the product, including private-label tiers and national brands. The model
+        keys Brand Name on (brand_type, brand_name).
+      ai_context:
+        examples:
+        - Bayou Select
+        - Cascade Select
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Brand", "level": "Brand Name"}, "classification": {"pii": "none",
+          "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: brand_type
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: brand_type
+      dimension:
+        is_time: false
+      label: Brand Type
+      description: 'Private label (the distributor''s house brand) vs ''National Brand''. The private-label
+        value''s stored label is a company brand, so it is not repeated here: select private label as
+        brand_type <> ''National Brand''. Top level of the Brand hierarchy.'
+      ai_context:
+        examples:
+        - National Brand
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Brand", "level": "Brand Type"}, "classification": {"pii": "none",
+          "sensitivity": "internal"}, "glossary_terms": ["Private Label"], "quality_checks": ["not_null"],
+          "values_complete": false}'
+    - name: category_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: category_id
+      dimension:
+        is_time: false
+      label: Category ID
+      description: Category of the product; joins to dim_category.category_id (snowflake link to the Category
+        level).
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_category", "column": "category_id"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: subcategory
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: subcategory
+      dimension:
+        is_time: false
+      label: Subcategory
+      description: Subcategory within the category, for example Beef or Shellfish. Names repeat across
+        categories, so the model keys Subcategory on (category_id, subcategory).
+      ai_context:
+        examples:
+        - Beef
+        - Pork
+        - Takeout
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Product Category", "level": "Subcategory"}, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: pack_size
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: pack_size
+      dimension:
+        is_time: false
+      label: Pack Size
+      description: Pack / case configuration, for example '2/10 lb'.
+      ai_context:
+        examples:
+        - 1/10 lb
+        - 2/10 lb
+        - 4/5 lb
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "text", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: supplier_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: supplier_id
+      dimension:
+        is_time: false
+      label: Primary Supplier ID
+      description: Supplier of the product; joins to dim_supplier.supplier_id. Not used by the model,
+        which takes the supplier from fact_sales.supplier_id.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_supplier", "column": "supplier_id"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Product", "role": "dimension", "scd_type": 1, "grain": "one row per product (item
+        number)", "refresh_cadence": "static synthetic demo data, FY2024-FY2026", "lineage": {"source_file":
+        "BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_product (no CSV in this bundle)",
+        "generator": "not in this bundle (the original demo-data bundle archive is referenced by the SML
+        README but is not in the repo)", "method": "Synthetic foodservice-distribution data from a demo-data
+        bundle generator; the semantic model was built on it. Column meanings come from the SML datasets,
+        dimensions and metrics and the model README."}, "tags": ["dimension"]}'
+  - name: dim_customer
+    source: atscale-sales-demo.foodservice_sales_margin_demo.dim_customer
+    unique_keys:
+    - - customer_id
+    description: 'Customer ship-to accounts with customer type (Local vs National), segment, parent account,
+      home operating company, primary site, account dates and size tier. Customers are businesses (restaurants,
+      hotels, healthcare, education), not individuals. The sales fact joins on customer_id. Grain: one
+      row per customer ship-to account.'
+    ai_context:
+      instructions: 'Customer Type > Customer Segment > Parent Account > Customer analysis, top-account
+        rankings and Local vs National margin comparisons. No declared primary key in the source; uniqueness
+        of the natural key has not been verified. Row count unknown: no data or profile was available
+        to this backfill.'
+      synonyms:
+      - account
+      - ship-to
+      - customer
+    fields:
+    - name: customer_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: customer_id
+      dimension:
+        is_time: false
+      label: Customer ID
+      description: Surrogate key of the ship-to account; fact_sales.customer_id joins to it. Key of the
+        Customer level. COUNT(DISTINCT) of it on fact_sales is the Active Customers metric.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "identifier", "semantic_role": "key", "nullable":
+          false, "hierarchy": {"name": "Customer", "level": "Customer"}, "classification": {"pii": "none",
+          "sensitivity": "internal"}, "quality_checks": ["not_null", "unique"]}'
+    - name: customer_number
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: customer_number
+      dimension:
+        is_time: false
+      label: Customer Number
+      description: Account number, for example '001-108318' (prefix = operating company code).
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "identifier", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "confidential"}, "quality_checks": ["not_null"]}'
+    - name: customer_name
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: customer_name
+      dimension:
+        is_time: false
+      label: Customer
+      description: Business name of the ship-to account, for example 'Bayside Inn & Suites'; name column
+        of the Customer level. Synthetic business names.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "name", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "confidential"}, "quality_checks": ["not_null"]}'
+    - name: customer_type
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: customer_type
+      dimension:
+        is_time: false
+      label: Customer Type
+      description: Local (street, independent operators) vs National (contract / chain accounts); top
+        level of the Customer hierarchy.
+      ai_context:
+        examples:
+        - 'Local: Street / independent customers, higher margin'
+        - 'National: Contract and chain customers, lower margin'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Customer", "level": "Customer Type"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "glossary_terms": ["Local vs National"], "quality_checks":
+          ["not_null", "accepted_values"]}'
+    - name: customer_segment
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: customer_segment
+      dimension:
+        is_time: false
+      label: Customer Segment
+      description: Customer segment within the customer type, for example Restaurant - Independent, Restaurant
+        - Chain, Healthcare, Education. The model keys it on (customer_type, customer_segment).
+      ai_context:
+        examples:
+        - Restaurant - Chain
+        - Restaurant - Independent
+        - Hospitality & Lodging
+        - Retail & Convenience
+        - Business & Industry
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Customer", "level": "Customer Segment"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null"], "values_complete": false}'
+    - name: parent_account_name
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: parent_account_name
+      dimension:
+        is_time: false
+      label: Parent Account
+      description: Chain, group or GPO parent account; equals the customer for independents. The model
+        keys it on (customer_segment, parent_account_name).
+      ai_context:
+        examples:
+        - Business & Industry GPO Account 1
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "name", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Customer", "level": "Parent Account"}, "classification": {"pii":
+          "none", "sensitivity": "confidential"}, "quality_checks": ["not_null"]}'
+    - name: home_opco_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: home_opco_id
+      dimension:
+        is_time: false
+      label: Home OpCo ID
+      description: Operating company that owns the account; joins to dim_operating_company.opco_id. Not
+        used by the model (organization comes from the fact's site).
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_operating_company", "column": "opco_id"}, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: primary_site_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: primary_site_id
+      dimension:
+        is_time: false
+      label: Primary Site ID
+      description: Distribution site that normally serves the account; joins to dim_site.site_id. Not
+        used by the model.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_site", "column": "site_id"}, "classification": {"pii": "none",
+          "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: account_open_date
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: account_open_date
+      dimension:
+        is_time: true
+      label: Account Open Date
+      description: Date the account was opened. Not modeled.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "DATE", "logical_type": "date", "semantic_role": "attribute", "nullable":
+          true, "classification": {"pii": "none", "sensitivity": "internal"}}'
+    - name: account_close_date
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: account_close_date
+      dimension:
+        is_time: true
+      label: Account Close Date
+      description: Date the account was closed; NULL for open accounts. Not modeled.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "DATE", "logical_type": "date", "semantic_role": "attribute", "nullable":
+          true, "null_meaning": "Account is still open.", "classification": {"pii": "none", "sensitivity":
+          "internal"}}'
+    - name: size_tier
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: size_tier
+      dimension:
+        is_time: false
+      label: Size Tier
+      description: 'Account size tier by purchasing volume: A - Key, B - Core or C - Develop.'
+      ai_context:
+        examples:
+        - 'A - Key: Key (largest) accounts'
+        - 'B - Core: Core accounts'
+        - 'C - Develop: Development accounts'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null",
+          "accepted_values"]}'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Customer", "role": "dimension", "scd_type": 1, "grain": "one row per customer
+        ship-to account", "refresh_cadence": "static synthetic demo data, FY2024-FY2026", "lineage": {"source_file":
+        "BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_customer (no CSV in this bundle)",
+        "generator": "not in this bundle (the original demo-data bundle archive is referenced by the SML
+        README but is not in the repo)", "method": "Synthetic foodservice-distribution data from a demo-data
+        bundle generator; the semantic model was built on it. Column meanings come from the SML datasets,
+        dimensions and metrics and the model README."}, "tags": ["dimension"]}'
+  - name: dim_supplier
+    source: atscale-sales-demo.foodservice_sales_margin_demo.dim_supplier
+    unique_keys:
+    - - supplier_id
+    description: 'Suppliers / vendors with their type, primary category, headquarters country and whether
+      they pack private-label product. The sales fact joins on supplier_id. Grain: one row per supplier
+      (vendor).'
+    ai_context:
+      instructions: 'Supplier rankings by Gross Profit and margin, and private-label packer analysis.
+        No declared primary key in the source; uniqueness of the natural key has not been verified. Row
+        count unknown: no data or profile was available to this backfill.'
+      synonyms:
+      - vendor
+      - supplier
+      - manufacturer
+    fields:
+    - name: supplier_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: supplier_id
+      dimension:
+        is_time: false
+      label: Supplier ID
+      description: Surrogate key of the supplier; fact_sales.supplier_id joins to it. Key of the Supplier
+        level.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "identifier", "semantic_role": "key", "nullable":
+          false, "hierarchy": {"name": "Supplier", "level": "Supplier"}, "classification": {"pii": "none",
+          "sensitivity": "internal"}, "quality_checks": ["not_null", "unique"]}'
+    - name: supplier_code
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: supplier_code
+      dimension:
+        is_time: false
+      label: Supplier Code
+      description: Vendor code, for example 'V101517'.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "identifier", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: supplier_name
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: supplier_name
+      dimension:
+        is_time: false
+      label: Supplier
+      description: Supplier name (fictional), for example 'Summit Packing Co.'; name column of the Supplier
+        level.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "name", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: supplier_type
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: supplier_type
+      dimension:
+        is_time: false
+      label: Supplier Type
+      description: Kind of supplier; top level of the Supplier hierarchy.
+      ai_context:
+        examples:
+        - 'Manufacturer: Manufacturer'
+        - 'Packer / Processor: Packer / Processor'
+        - 'Grower / Producer: Grower / Producer'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "hierarchy": {"name": "Supplier", "level": "Supplier Type"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "accepted_values"]}'
+    - name: primary_category_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: primary_category_id
+      dimension:
+        is_time: false
+      label: Primary Category ID
+      description: Main category the supplier sells; joins to dim_category.category_id. Not used by the
+        model.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_category", "column": "category_id"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: hq_country
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: hq_country
+      dimension:
+        is_time: false
+      label: Supplier HQ Country
+      description: Supplier headquarters country.
+      ai_context:
+        examples:
+        - USA
+        - Canada
+        - Mexico
+        - Vietnam
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"],
+          "values_complete": false}'
+    - name: is_sysco_brand_packer
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: is_sysco_brand_packer
+      dimension:
+        is_time: false
+      label: Is Private Label Packer
+      description: True when the supplier packs the distributor's private-label (house brand) product.
+        The model shows it as the Private Label Packer attribute.
+      ai_context:
+        instructions: The physical column name contains a company brand; it cannot be renamed without
+          reloading the data.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "BOOL", "logical_type": "boolean", "semantic_role": "flag", "nullable": false,
+          "classification": {"pii": "none", "sensitivity": "internal"}, "glossary_terms": ["Private Label"],
+          "quality_checks": ["not_null"]}'
+    - name: private_label_packer_flag
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: CASE WHEN dim_supplier.is_sysco_brand_packer THEN 'Private Label Packer' ELSE 'National
+            Brand Only' END
+      dimension:
+        is_time: false
+      label: Private Label Packer
+      description: Readable private-label packer flag.
+      ai_context:
+        examples:
+        - 'Private Label Packer: Packs house-brand product'
+        - 'National Brand Only: Sells only its own or national brands'
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "glossary_terms": ["Private
+          Label"], "quality_checks": ["not_null", "accepted_values"], "derivation": "SML calculated column
+          over the private-label packer boolean.", "derived": true}'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Supplier", "role": "dimension", "scd_type": 1, "grain": "one row per supplier
+        (vendor)", "refresh_cadence": "static synthetic demo data, FY2024-FY2026", "lineage": {"source_file":
+        "BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_supplier (no CSV in this bundle)",
+        "generator": "not in this bundle (the original demo-data bundle archive is referenced by the SML
+        README but is not in the repo)", "method": "Synthetic foodservice-distribution data from a demo-data
+        bundle generator; the semantic model was built on it. Column meanings come from the SML datasets,
+        dimensions and metrics and the model README."}, "tags": ["dimension"]}'
+  - name: fact_sales
+    source: atscale-sales-demo.foodservice_sales_margin_demo.fact_sales
+    unique_keys:
+    - - invoice_line_id
+    description: 'Invoice-line sales fact: one row per line of a customer invoice, with the invoice date,
+      customer, product, supplier, operating company and site, the order channel, cases shipped and returned,
+      and the raw dollar components (gross sales, discounts, returns, cost of goods sold). The governed
+      measures Net Sales, Gross Profit and Cases Sold are defined once in the semantic model as calculated
+      columns over these components; covers FY2024-FY2026 (2023-07-01 to 2026-06-30). Grain: one row per
+      invoice line.'
+    ai_context:
+      instructions: 'Source of every actual sales, margin, volume and activity number in the model. No
+        declared primary key in the source; uniqueness of the natural key has not been verified. Row count
+        unknown: no data or profile was available to this backfill.'
+      synonyms:
+      - sales
+      - invoices
+      - invoice lines
+      - transactions
+      examples:
+      - What were Net Sales and Gross Profit % by operating company in FY2026?
+      - Which suppliers generated the most Gross Profit?
+    fields:
+    - name: invoice_line_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: invoice_line_id
+      dimension:
+        is_time: false
+      label: Invoice Line ID
+      description: Surrogate key of the invoice line. The Invoice Lines metric counts it.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "identifier", "semantic_role": "key", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null",
+          "unique"]}'
+    - name: invoice_number
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: invoice_number
+      dimension:
+        is_time: false
+      label: Invoice Number
+      description: Invoice the line belongs to; many lines share one invoice. COUNT(DISTINCT invoice_number)
+        is the Invoice Count metric.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "identifier", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: invoice_line_number
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: invoice_line_number
+      dimension:
+        is_time: false
+      label: Invoice Line Number
+      description: Position of the line within its invoice.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "integer", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: invoice_date_key
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: invoice_date_key
+      dimension:
+        is_time: true
+      label: Invoice Date Key
+      description: Invoice date; joins to dim_date.date_key (Day level). All fiscal and calendar rollups
+        of actuals use this date.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "date", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_date", "column": "date_key"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: customer_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: customer_id
+      dimension:
+        is_time: false
+      label: Customer ID
+      description: Ship-to customer; joins to dim_customer.customer_id.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_customer", "column": "customer_id"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: product_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: product_id
+      dimension:
+        is_time: false
+      label: Product ID
+      description: Product sold; joins to dim_product.product_id.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_product", "column": "product_id"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: supplier_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: supplier_id
+      dimension:
+        is_time: false
+      label: Supplier ID
+      description: Supplier of the product on this line; joins to dim_supplier.supplier_id.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_supplier", "column": "supplier_id"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: opco_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: opco_id
+      dimension:
+        is_time: false
+      label: OpCo ID
+      description: 'Operating company on the invoice; joins to dim_operating_company.opco_id. The model
+        does NOT use it: it reaches the operating company through site_id -> dim_site.opco_id. Use the
+        site path so results match the model.'
+      ai_context:
+        instructions: Whether this always equals dim_site.opco_id for the line's site has not been verified.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_operating_company", "column": "opco_id"}, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: site_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: site_id
+      dimension:
+        is_time: false
+      label: Site ID
+      description: Shipping distribution site; joins to dim_site.site_id (the model's Organization join
+        at the Site level).
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_site", "column": "site_id"}, "classification": {"pii": "none",
+          "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: order_channel
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: order_channel
+      dimension:
+        is_time: false
+      label: Order Channel
+      description: 'How the order was placed: ''Sales Consultant'', ''EDI'', or the distributor''s online
+        ordering platform (third value; its stored label is a company brand, so it is not repeated here).
+        Degenerate Order Channel dimension in the model.'
+      ai_context:
+        examples:
+        - Sales Consultant
+        - EDI
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "STRING", "logical_type": "category", "semantic_role": "attribute", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"],
+          "values_complete": false}'
+    - name: cases_shipped
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: cases_shipped
+      label: Cases Shipped
+      description: Cases delivered on the line before returns.
+      ai_context:
+        instructions: Aggregate with sum, additive.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "count", "semantic_role": "measure", "unit": "cases",
+          "format": "#,##0", "aggregation": "sum", "additivity": "additive", "nullable": false, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: cases_returned
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: cases_returned
+      label: Cases Returned
+      description: Cases credited back on the line.
+      ai_context:
+        instructions: Aggregate with sum, additive.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "count", "semantic_role": "measure", "unit": "cases",
+          "format": "#,##0", "aggregation": "sum", "additivity": "additive", "nullable": false, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null"]}'
+    - name: gross_sales_amount
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: gross_sales_amount
+      label: Gross Sales Amount
+      description: Extended price of the line before discounts and returns, in USD.
+      ai_context:
+        instructions: Aggregate with sum, additive.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "NUMERIC", "logical_type": "currency", "semantic_role": "measure", "unit":
+          "USD", "format": "$#,##0.00", "aggregation": "sum", "additivity": "additive", "nullable": false,
+          "classification": {"pii": "none", "sensitivity": "confidential"}, "quality_checks": ["not_null"]}'
+    - name: discount_amount
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: discount_amount
+      label: Discount Amount
+      description: Off-invoice discounts and allowances on the line, in USD; subtracted from gross sales
+        to get Net Sales.
+      ai_context:
+        instructions: Aggregate with sum, additive.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "NUMERIC", "logical_type": "currency", "semantic_role": "measure", "unit":
+          "USD", "format": "$#,##0.00", "aggregation": "sum", "additivity": "additive", "nullable": false,
+          "classification": {"pii": "none", "sensitivity": "confidential"}, "quality_checks": ["not_null"]}'
+    - name: return_amount
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: return_amount
+      label: Return Amount
+      description: Credit for returned cases at net price, in USD; subtracted from gross sales to get
+        Net Sales.
+      ai_context:
+        instructions: Aggregate with sum, additive.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "NUMERIC", "logical_type": "currency", "semantic_role": "measure", "unit":
+          "USD", "format": "$#,##0.00", "aggregation": "sum", "additivity": "additive", "nullable": false,
+          "classification": {"pii": "none", "sensitivity": "confidential"}, "quality_checks": ["not_null"]}'
+    - name: cogs_amount
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: cogs_amount
+      label: COGS Amount
+      description: Cost of goods sold for the cases the customer kept, in USD.
+      ai_context:
+        instructions: Aggregate with sum, additive.
+        synonyms:
+        - COGS
+        - cost of goods sold
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "NUMERIC", "logical_type": "currency", "semantic_role": "measure", "unit":
+          "USD", "format": "$#,##0.00", "aggregation": "sum", "additivity": "additive", "nullable": false,
+          "classification": {"pii": "none", "sensitivity": "confidential"}, "quality_checks": ["not_null"]}'
+    - name: net_sales_amount
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: fact_sales.gross_sales_amount - fact_sales.discount_amount - fact_sales.return_amount
+      label: Net Sales Amount
+      description: 'GOVERNED Net Sales of the line: gross sales less discounts less returns, in USD.'
+      ai_context:
+        instructions: Aggregate with sum, additive.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "NUMERIC", "logical_type": "currency", "semantic_role": "measure", "unit":
+          "USD", "format": "$#,##0.00", "aggregation": "sum", "additivity": "additive", "nullable": false,
+          "classification": {"pii": "none", "sensitivity": "confidential"}, "glossary_terms": ["Net Sales"],
+          "quality_checks": ["not_null"], "derivation": "SML calculated column on fact_sales: gross_sales_amount
+          - discount_amount - return_amount.", "derived": true}'
+    - name: gross_profit_amount
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: fact_sales.gross_sales_amount - fact_sales.discount_amount - fact_sales.return_amount
+            - fact_sales.cogs_amount
+      label: Gross Profit Amount
+      description: 'GOVERNED Gross Profit of the line: Net Sales less cost of goods sold, in USD.'
+      ai_context:
+        instructions: Aggregate with sum, additive.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "NUMERIC", "logical_type": "currency", "semantic_role": "measure", "unit":
+          "USD", "format": "$#,##0.00", "aggregation": "sum", "additivity": "additive", "nullable": false,
+          "classification": {"pii": "none", "sensitivity": "confidential"}, "glossary_terms": ["Gross
+          Profit"], "quality_checks": ["not_null"], "derivation": "SML calculated column: gross_sales_amount
+          - discount_amount - return_amount - cogs_amount.", "derived": true}'
+    - name: cases_sold
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: fact_sales.cases_shipped - fact_sales.cases_returned
+      label: Cases Sold
+      description: 'GOVERNED Cases Sold of the line: cases shipped less cases returned.'
+      ai_context:
+        instructions: Aggregate with sum, additive.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "count", "semantic_role": "measure", "unit": "cases",
+          "format": "#,##0", "aggregation": "sum", "additivity": "additive", "nullable": false, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "glossary_terms": ["Cases Sold"], "quality_checks":
+          ["not_null"], "derivation": "SML calculated column: cases_shipped - cases_returned.", "derived":
+          true}'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Sales Invoice Lines", "role": "fact", "fact_type": "transaction", "grain": "one
+        row per invoice line", "time_column": "invoice_date_key", "refresh_cadence": "static synthetic
+        demo data, FY2024-FY2026", "lineage": {"source_file": "BigQuery atscale-sales-demo.foodservice_sales_margin_demo.fact_sales
+        (no CSV in this bundle)", "generator": "not in this bundle (the original demo-data bundle archive
+        is referenced by the SML README but is not in the repo)", "method": "Synthetic foodservice-distribution
+        data from a demo-data bundle generator; the semantic model was built on it. Column meanings come
+        from the SML datasets, dimensions and metrics and the model README."}, "tags": ["fact"]}'
+  - name: fact_sales_plan
+    source: atscale-sales-demo.foodservice_sales_margin_demo.fact_sales_plan
+    unique_keys:
+    - - plan_id
+    description: 'Monthly plan (budget) of Net Sales, Gross Profit and cases, by operating company and
+      category. plan_month_key is the first day of the fiscal period and joins to dim_date, so plan rolls
+      up to fiscal period, quarter and year. Plan has no site, product, customer, supplier or order-channel
+      detail: in the model, plan values repeat below Operating Company and Category (unrelated dimensions:
+      repeat). Grain: one row per fiscal period x operating company x category.'
+    ai_context:
+      instructions: 'Plan-versus-actual comparisons of Net Sales and Gross Profit at region, operating
+        company, category and fiscal-period grain. No declared primary key in the source; uniqueness of
+        the natural key has not been verified. Row count unknown: no data or profile was available to
+        this backfill. Plan exists only at operating company x category x fiscal period; below that grain
+        the model repeats plan values.'
+      synonyms:
+      - plan
+      - budget
+      - target
+      examples:
+      - How did Gross Profit compare with plan by region in H2 FY2026?
+    fields:
+    - name: plan_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: plan_id
+      dimension:
+        is_time: false
+      label: Plan ID
+      description: Surrogate key of the plan row.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "identifier", "semantic_role": "key", "nullable":
+          false, "classification": {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null",
+          "unique"]}'
+    - name: plan_month_key
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: plan_month_key
+      dimension:
+        is_time: true
+      label: Plan Month Key
+      description: First day of the fiscal period the plan covers; joins to dim_date.date_key.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "date", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_date", "column": "date_key"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: opco_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: opco_id
+      dimension:
+        is_time: false
+      label: OpCo ID
+      description: Operating company of the plan; joins to dim_operating_company.opco_id (the model's
+        Operating Company level).
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_operating_company", "column": "opco_id"}, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: category_id
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: category_id
+      dimension:
+        is_time: false
+      label: Category ID
+      description: Category of the plan; joins to dim_category.category_id (the model's Category level).
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "foreign_key", "semantic_role": "foreign_key", "nullable":
+          false, "references": {"table": "dim_category", "column": "category_id"}, "classification": {"pii":
+          "none", "sensitivity": "internal"}, "quality_checks": ["not_null", "relationships"]}'
+    - name: net_sales_plan
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: net_sales_plan
+      label: Net Sales Plan
+      description: Planned Net Sales for the period, OpCo and category, in USD.
+      ai_context:
+        instructions: Aggregate with sum, additive.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "NUMERIC", "logical_type": "currency", "semantic_role": "measure", "unit":
+          "USD", "format": "$#,##0.00", "aggregation": "sum", "additivity": "additive", "nullable": false,
+          "classification": {"pii": "none", "sensitivity": "confidential"}, "glossary_terms": ["Plan"],
+          "quality_checks": ["not_null"]}'
+    - name: gross_profit_plan
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: gross_profit_plan
+      label: Gross Profit Plan
+      description: Planned Gross Profit for the period, OpCo and category, in USD.
+      ai_context:
+        instructions: Aggregate with sum, additive.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "NUMERIC", "logical_type": "currency", "semantic_role": "measure", "unit":
+          "USD", "format": "$#,##0.00", "aggregation": "sum", "additivity": "additive", "nullable": false,
+          "classification": {"pii": "none", "sensitivity": "confidential"}, "glossary_terms": ["Plan"],
+          "quality_checks": ["not_null"]}'
+    - name: cases_plan
+      expression:
+        dialects:
+        - dialect: ANSI_SQL
+          expression: cases_plan
+      label: Cases Plan
+      description: Planned cases sold for the period, OpCo and category.
+      ai_context:
+        instructions: Aggregate with sum, additive.
+      custom_extensions:
+      - vendor_name: COMMON
+        data: '{"data_type": "INT64", "logical_type": "count", "semantic_role": "measure", "unit": "cases",
+          "format": "#,##0", "aggregation": "sum", "additivity": "additive", "nullable": false, "classification":
+          {"pii": "none", "sensitivity": "internal"}, "glossary_terms": ["Plan"], "quality_checks": ["not_null"]}'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Sales Plan", "role": "fact", "fact_type": "periodic_snapshot", "grain": "one row
+        per fiscal period x operating company x category", "time_column": "plan_month_key", "refresh_cadence":
+        "static synthetic demo data, FY2024-FY2026", "lineage": {"source_file": "BigQuery atscale-sales-demo.foodservice_sales_margin_demo.fact_sales_plan
+        (no CSV in this bundle)", "generator": "not in this bundle (the original demo-data bundle archive
+        is referenced by the SML README but is not in the repo)", "method": "Synthetic foodservice-distribution
+        data from a demo-data bundle generator; the semantic model was built on it. Column meanings come
+        from the SML datasets, dimensions and metrics and the model README."}, "tags": ["fact"]}'
+  relationships:
+  - name: sales_to_date
+    from: fact_sales
+    to: dim_date
+    from_columns:
+    - invoice_date_key
+    to_columns:
+    - date_key
+    ai_context:
+      instructions: 'Invoice date of the line (model: Date Dimension at Day).'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one", "role": "invoice_date"}'
+  - name: sales_to_customer
+    from: fact_sales
+    to: dim_customer
+    from_columns:
+    - customer_id
+    to_columns:
+    - customer_id
+    ai_context:
+      instructions: 'Ship-to customer (model: Customer at Customer level).'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  - name: sales_to_product
+    from: fact_sales
+    to: dim_product
+    from_columns:
+    - product_id
+    to_columns:
+    - product_id
+    ai_context:
+      instructions: 'Product sold (model: Product at Product level).'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  - name: sales_to_supplier
+    from: fact_sales
+    to: dim_supplier
+    from_columns:
+    - supplier_id
+    to_columns:
+    - supplier_id
+    ai_context:
+      instructions: 'Supplier of the line (model: Supplier at Supplier level).'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  - name: sales_to_site
+    from: fact_sales
+    to: dim_site
+    from_columns:
+    - site_id
+    to_columns:
+    - site_id
+    ai_context:
+      instructions: Shipping site; the model's Organization join (Site level).
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  - name: sales_to_opco
+    from: fact_sales
+    to: dim_operating_company
+    from_columns:
+    - opco_id
+    to_columns:
+    - opco_id
+    ai_context:
+      instructions: Operating company carried on the line. Not used by the model, which reaches the OpCo
+        through dim_site.
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  - name: site_to_opco
+    from: dim_site
+    to: dim_operating_company
+    from_columns:
+    - opco_id
+    to_columns:
+    - opco_id
+    ai_context:
+      instructions: Snowflake link Site -> Operating Company in the Organization hierarchy.
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  - name: product_to_category
+    from: dim_product
+    to: dim_category
+    from_columns:
+    - category_id
+    to_columns:
+    - category_id
+    ai_context:
+      instructions: Snowflake link Product -> Category in the Product Category hierarchy.
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  - name: product_to_supplier
+    from: dim_product
+    to: dim_supplier
+    from_columns:
+    - supplier_id
+    to_columns:
+    - supplier_id
+    ai_context:
+      instructions: Primary supplier of the product. Not used by the model.
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  - name: customer_to_home_opco
+    from: dim_customer
+    to: dim_operating_company
+    from_columns:
+    - home_opco_id
+    to_columns:
+    - opco_id
+    ai_context:
+      instructions: Home operating company of the account. Not used by the model.
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  - name: customer_to_primary_site
+    from: dim_customer
+    to: dim_site
+    from_columns:
+    - primary_site_id
+    to_columns:
+    - site_id
+    ai_context:
+      instructions: Primary serving site of the account. Not used by the model.
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  - name: supplier_to_primary_category
+    from: dim_supplier
+    to: dim_category
+    from_columns:
+    - primary_category_id
+    to_columns:
+    - category_id
+    ai_context:
+      instructions: Main category of the supplier. Not used by the model.
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  - name: plan_to_date
+    from: fact_sales_plan
+    to: dim_date
+    from_columns:
+    - plan_month_key
+    to_columns:
+    - date_key
+    ai_context:
+      instructions: 'First day of the planned fiscal period (model: Date Dimension at Day).'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one", "role": "plan_month"}'
+  - name: plan_to_opco
+    from: fact_sales_plan
+    to: dim_operating_company
+    from_columns:
+    - opco_id
+    to_columns:
+    - opco_id
+    ai_context:
+      instructions: 'Planned operating company (model: Organization at Operating Company).'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  - name: plan_to_category
+    from: fact_sales_plan
+    to: dim_category
+    from_columns:
+    - category_id
+    to_columns:
+    - category_id
+    ai_context:
+      instructions: 'Planned category (model: Product at Category).'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"cardinality": "many_to_one"}'
+  metrics:
+  - name: net_sales
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.gross_sales_amount - fact_sales.discount_amount - fact_sales.return_amount)
+    description: 'GOVERNED. Revenue after discounts and returns, in USD: the sum over invoice lines of
+      gross sales less discounts less returns (SML calculated column net_sales_amount, metric ''Net Sales'').
+      Additive: sums correctly across every dimension and time. FY2026 = $308,801,518.87 (demo2, 2026-11-26).'
+    ai_context:
+      synonyms:
+      - revenue
+      - sales
+      - net revenue
+      examples:
+      - What were Net Sales, Gross Profit and Gross Profit % by operating company in FY2026?
+      - How did Net Sales and Gross Profit compare with plan by region in the second half of FY2026?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Net Sales", "type": "simple", "base_table": "fact_sales", "aggregation": "sum",
+        "additivity": "additive", "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"], "glossary_terms": ["Net Sales"]}'
+  - name: gross_profit
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.gross_sales_amount - fact_sales.discount_amount - fact_sales.return_amount
+          - fact_sales.cogs_amount)
+    description: 'GOVERNED. Net Sales less cost of goods sold, in USD (SML column gross_profit_amount,
+      metric ''Gross Profit''). Additive: sums correctly across every dimension and time. FY2026 = $54,914,349.40.'
+    ai_context:
+      synonyms:
+      - GP
+      - margin dollars
+      - gross margin $
+      examples:
+      - What were Net Sales, Gross Profit and Gross Profit % by operating company in FY2026?
+      - How did Net Sales and Gross Profit compare with plan by region in the second half of FY2026?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Gross Profit", "type": "simple", "base_table": "fact_sales", "aggregation": "sum",
+        "additivity": "additive", "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"], "glossary_terms": ["Gross Profit"]}'
+  - name: cases_sold
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.cases_shipped - fact_sales.cases_returned)
+    description: 'GOVERNED. Cases shipped less cases returned (SML column cases_sold). Additive: sums
+      correctly across every dimension and time. FY2026 = 4,216,413 cases.'
+    ai_context:
+      synonyms:
+      - cases
+      - volume
+      - case volume
+      examples:
+      - What share of cases sold is private label, and how does its Gross Profit % compare with national
+        brands, by fiscal year?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Cases Sold", "type": "simple", "base_table": "fact_sales", "aggregation": "sum",
+        "additivity": "additive", "unit": "cases", "format": "#,##0", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"], "glossary_terms": ["Cases Sold"]}'
+  - name: gross_sales
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.gross_sales_amount)
+    description: 'Extended price before discounts and returns, in USD; a component of Net Sales. Additive:
+      sums correctly across every dimension and time.'
+    ai_context:
+      synonyms:
+      - list sales
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Gross Sales", "type": "simple", "base_table": "fact_sales", "aggregation": "sum",
+        "additivity": "additive", "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"], "glossary_terms": ["Net Sales"]}'
+  - name: discounts
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.discount_amount)
+    description: 'Off-invoice discounts and allowances, in USD; subtracted in Net Sales. Additive: sums
+      correctly across every dimension and time.'
+    ai_context:
+      synonyms:
+      - allowances
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Discounts", "type": "simple", "base_table": "fact_sales", "aggregation": "sum",
+        "additivity": "additive", "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: returns
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.return_amount)
+    description: 'Credits for returned cases at net price, in USD; subtracted in Net Sales. Additive:
+      sums correctly across every dimension and time.'
+    ai_context:
+      synonyms:
+      - credits
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Returns", "type": "simple", "base_table": "fact_sales", "aggregation": "sum",
+        "additivity": "additive", "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: cost_of_goods_sold
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.cogs_amount)
+    description: 'Cost of the cases kept by customers, in USD. Additive: sums correctly across every dimension
+      and time.'
+    ai_context:
+      synonyms:
+      - COGS
+      - product cost
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Cost of Goods Sold", "type": "simple", "base_table": "fact_sales", "aggregation":
+        "sum", "additivity": "additive", "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"], "glossary_terms": ["Gross Profit"]}'
+  - name: cases_shipped
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.cases_shipped)
+    description: 'Cases delivered before returns. Additive: sums correctly across every dimension and
+      time.'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Cases Shipped", "type": "simple", "base_table": "fact_sales", "aggregation": "sum",
+        "additivity": "additive", "unit": "cases", "format": "#,##0", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: cases_returned
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.cases_returned)
+    description: 'Cases credited back. Additive: sums correctly across every dimension and time.'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Cases Returned", "type": "simple", "base_table": "fact_sales", "aggregation":
+        "sum", "additivity": "additive", "unit": "cases", "format": "#,##0", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: invoice_count
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: COUNT(DISTINCT fact_sales.invoice_number)
+    description: 'Number of distinct invoices: COUNT(DISTINCT invoice_number). Non-additive: an invoice
+      can span several products, categories or suppliers, so counts by those dimensions do not add up
+      to the total; recount at each grain.'
+    ai_context:
+      synonyms:
+      - orders
+      - invoices
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Invoice Count", "type": "count", "base_table": "fact_sales", "aggregation": "count_distinct",
+        "additivity": "non_additive", "unit": "invoices", "format": "#,##0", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: active_customers
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: COUNT(DISTINCT fact_sales.customer_id)
+    description: 'Distinct customers with at least one invoice line: COUNT(DISTINCT customer_id). Non-additive
+      across time and product: recount at each grain, never sum months.'
+    ai_context:
+      synonyms:
+      - buying customers
+      - active accounts
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Active Customers", "type": "count", "base_table": "fact_sales", "aggregation":
+        "count_distinct", "additivity": "non_additive", "unit": "customers", "format": "#,##0", "default_time_grain":
+        "fiscal_year", "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: invoice_lines
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: COUNT(fact_sales.invoice_line_id)
+    description: 'Number of invoice lines: COUNT(invoice_line_id). Additive: sums correctly across every
+      dimension and time.'
+    ai_context:
+      synonyms:
+      - lines
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Invoice Lines", "type": "count", "base_table": "fact_sales", "aggregation": "count",
+        "additivity": "additive", "unit": "lines", "format": "#,##0", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: net_sales_plan
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales_plan.net_sales_plan)
+    description: Planned Net Sales in USD, by fiscal period x operating company x category. Additive over
+      time, OpCo and category. Below those levels (site, product, customer, supplier, order channel) the
+      model repeats the plan value, so compare plan only at OpCo / region / segment x category x fiscal
+      period or above.
+    ai_context:
+      synonyms:
+      - sales budget
+      - sales target
+      examples:
+      - How did Net Sales and Gross Profit compare with plan by region in the second half of FY2026?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Net Sales Plan", "type": "simple", "base_table": "fact_sales_plan", "aggregation":
+        "sum", "additivity": "additive", "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_operating_company.business_segment", "dim_operating_company.region", "dim_operating_company.opco_name",
+        "dim_category.category_name", "dim_category.category_group"], "glossary_terms": ["Plan"]}'
+  - name: gross_profit_plan
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales_plan.gross_profit_plan)
+    description: Planned Gross Profit in USD, by fiscal period x operating company x category. Additive
+      over time, OpCo and category; repeats below them in the model.
+    ai_context:
+      synonyms:
+      - GP budget
+      examples:
+      - How did Net Sales and Gross Profit compare with plan by region in the second half of FY2026?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Gross Profit Plan", "type": "simple", "base_table": "fact_sales_plan", "aggregation":
+        "sum", "additivity": "additive", "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_operating_company.business_segment", "dim_operating_company.region", "dim_operating_company.opco_name",
+        "dim_category.category_name", "dim_category.category_group"], "glossary_terms": ["Plan"]}'
+  - name: cases_plan
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales_plan.cases_plan)
+    description: Planned cases sold, by fiscal period x operating company x category. Additive over time,
+      OpCo and category; repeats below them in the model.
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Cases Plan", "type": "simple", "base_table": "fact_sales_plan", "aggregation":
+        "sum", "additivity": "additive", "unit": "cases", "format": "#,##0", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_operating_company.business_segment", "dim_operating_company.region", "dim_operating_company.opco_name",
+        "dim_category.category_name", "dim_category.category_group"], "glossary_terms": ["Plan"]}'
+  - name: gross_profit_pct
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.gross_sales_amount - fact_sales.discount_amount - fact_sales.return_amount
+          - fact_sales.cogs_amount) / NULLIF(SUM(fact_sales.gross_sales_amount - fact_sales.discount_amount
+          - fact_sales.return_amount), 0)
+    description: 'GOVERNED. Gross Profit divided by Net Sales. Ratio of sums at the query grain: compute
+      both sums for the slice and divide; never average line- or row-level ratios. FY2026 = 17.78% (demo2);
+      an average of line-level margins gives a different, wrong number (the model README cites 18.58%,
+      and 20.17% if computed on gross sales).'
+    ai_context:
+      instructions: 'Ratio of sums: ({{gross_profit}}) / ({{net_sales}}). Never average a per-row ratio.'
+      synonyms:
+      - GP%
+      - gross margin
+      - margin %
+      - gross margin percent
+      examples:
+      - What were Net Sales, Gross Profit and Gross Profit % by operating company in FY2026?
+      - How did Gross Profit % for protein categories in FY2026 compare with FY2025?
+      - What share of cases sold is private label, and how does its Gross Profit % compare with national
+        brands, by fiscal year?
+      - How do Local and National customers compare on Gross Profit % and Net Sales per case in each business
+        segment in FY2026?
+      - Which region had the largest Gross Profit % decline in the second half of FY2026 versus the same
+        period of FY2025, and which operating company and customer type drove it?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Gross Profit %", "type": "ratio", "numerator": "{{gross_profit}}", "denominator":
+        "{{net_sales}}", "base_table": "fact_sales", "aggregation": "none", "additivity": "non_additive",
+        "unit": "pct", "format": "0.00%", "default_time_grain": "fiscal_year", "valid_dimensions": ["dim_date.fiscal_year",
+        "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label", "dim_date.calendar_year", "dim_operating_company.business_segment",
+        "dim_operating_company.region", "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name",
+        "dim_category.protein_flag", "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment",
+        "dim_customer.parent_account_name", "dim_supplier.supplier_name", "fact_sales.order_channel"],
+        "glossary_terms": ["Gross Profit %"]}'
+  - name: net_sales_per_case
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.gross_sales_amount - fact_sales.discount_amount - fact_sales.return_amount)
+          / NULLIF(SUM(fact_sales.cases_shipped - fact_sales.cases_returned), 0)
+    description: 'Net Sales divided by Cases Sold, in USD per case. Ratio of sums at the query grain:
+      compute both sums for the slice and divide; never average line- or row-level ratios.'
+    ai_context:
+      instructions: 'Ratio of sums: ({{net_sales}}) / ({{cases_sold}}). Never average a per-row ratio.'
+      synonyms:
+      - price per case
+      - $/case
+      examples:
+      - How do Local and National customers compare on Gross Profit % and Net Sales per case in each business
+        segment in FY2026?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Net Sales per Case", "type": "ratio", "numerator": "{{net_sales}}", "denominator":
+        "{{cases_sold}}", "base_table": "fact_sales", "aggregation": "none", "additivity": "non_additive",
+        "unit": "USD per case", "format": "$#,##0.00", "default_time_grain": "fiscal_year", "valid_dimensions":
+        ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label", "dim_date.calendar_year",
+        "dim_operating_company.business_segment", "dim_operating_company.region", "dim_operating_company.opco_name",
+        "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag", "dim_product.brand_type",
+        "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: gross_profit_per_case
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.gross_sales_amount - fact_sales.discount_amount - fact_sales.return_amount
+          - fact_sales.cogs_amount) / NULLIF(SUM(fact_sales.cases_shipped - fact_sales.cases_returned),
+          0)
+    description: 'Gross Profit divided by Cases Sold, in USD per case. Ratio of sums at the query grain:
+      compute both sums for the slice and divide; never average line- or row-level ratios.'
+    ai_context:
+      instructions: 'Ratio of sums: ({{gross_profit}}) / ({{cases_sold}}). Never average a per-row ratio.'
+      synonyms:
+      - GP per case
+      - margin per case
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Gross Profit per Case", "type": "ratio", "numerator": "{{gross_profit}}", "denominator":
+        "{{cases_sold}}", "base_table": "fact_sales", "aggregation": "none", "additivity": "non_additive",
+        "unit": "USD per case", "format": "$#,##0.00", "default_time_grain": "fiscal_year", "valid_dimensions":
+        ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label", "dim_date.calendar_year",
+        "dim_operating_company.business_segment", "dim_operating_company.region", "dim_operating_company.opco_name",
+        "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag", "dim_product.brand_type",
+        "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: discount_rate
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.discount_amount) / NULLIF(SUM(fact_sales.gross_sales_amount), 0)
+    description: 'Discounts divided by Gross Sales. Ratio of sums at the query grain: compute both sums
+      for the slice and divide; never average line- or row-level ratios.'
+    ai_context:
+      instructions: 'Ratio of sums: ({{discounts}}) / ({{gross_sales}}). Never average a per-row ratio.'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Discount Rate", "type": "ratio", "numerator": "{{discounts}}", "denominator":
+        "{{gross_sales}}", "base_table": "fact_sales", "aggregation": "none", "additivity": "non_additive",
+        "unit": "pct", "format": "0.00%", "default_time_grain": "fiscal_year", "valid_dimensions": ["dim_date.fiscal_year",
+        "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label", "dim_date.calendar_year", "dim_operating_company.business_segment",
+        "dim_operating_company.region", "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name",
+        "dim_category.protein_flag", "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment",
+        "dim_customer.parent_account_name", "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: average_invoice_net_sales
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales.gross_sales_amount - fact_sales.discount_amount - fact_sales.return_amount)
+          / NULLIF(COUNT(DISTINCT fact_sales.invoice_number), 0)
+    description: 'Net Sales divided by the number of distinct invoices, in USD per invoice. Ratio of sums
+      at the query grain: compute both sums for the slice and divide; never average line- or row-level
+      ratios.'
+    ai_context:
+      instructions: 'Ratio of sums: ({{net_sales}}) / ({{invoice_count}}). Never average a per-row ratio.'
+      synonyms:
+      - average order size
+      - drop size
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Average Invoice Net Sales", "type": "ratio", "numerator": "{{net_sales}}", "denominator":
+        "{{invoice_count}}", "base_table": "fact_sales", "aggregation": "none", "additivity": "non_additive",
+        "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year", "valid_dimensions":
+        ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label", "dim_date.calendar_year",
+        "dim_operating_company.business_segment", "dim_operating_company.region", "dim_operating_company.opco_name",
+        "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag", "dim_product.brand_type",
+        "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: net_sales_prior_year
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: '{{net_sales}} for dim_date.fiscal_year - 1 (same fiscal quarter / period)'
+    description: 'Net Sales for the same period of the prior fiscal year. Model MDX: ParallelPeriod over
+      the Fiscal Hierarchy at Fiscal Year, so the query must include a level of the Fiscal Calendar (Fiscal
+      Year works on demo2; Fiscal Quarter and Fiscal Period currently fail, see caveats). Returns NULL
+      where the current period has no data.'
+    ai_context:
+      instructions: 'On demo2 (2026-11-26) this calc errors at Fiscal Quarter and Fiscal Period (''No
+        matching signature for operator = for argument types: INT64, STRING''): the parallel-period key
+        prior_fiscal_year (integer) is compared with the text quarter/period keys. It works at Fiscal
+        Year.'
+      synonyms:
+      - last year sales
+      - LY net sales
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Net Sales Prior Year", "type": "derived", "base_table": "fact_sales", "aggregation":
+        "sum", "additivity": "additive", "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"], "glossary_terms": ["Prior Year"]}'
+  - name: gross_profit_prior_year
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: '{{gross_profit}} for dim_date.fiscal_year - 1 (same fiscal quarter / period)'
+    description: 'Gross Profit for the same period of the prior fiscal year. Model MDX: ParallelPeriod
+      over the Fiscal Hierarchy at Fiscal Year, so the query must include a level of the Fiscal Calendar
+      (Fiscal Year works on demo2; Fiscal Quarter and Fiscal Period currently fail, see caveats). Returns
+      NULL where the current period has no data.'
+    ai_context:
+      instructions: 'On demo2 (2026-11-26) this calc errors at Fiscal Quarter and Fiscal Period (''No
+        matching signature for operator = for argument types: INT64, STRING''): the parallel-period key
+        prior_fiscal_year (integer) is compared with the text quarter/period keys. It works at Fiscal
+        Year.'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Gross Profit Prior Year", "type": "derived", "base_table": "fact_sales", "aggregation":
+        "sum", "additivity": "additive", "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"], "glossary_terms": ["Prior Year"]}'
+  - name: cases_sold_prior_year
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: '{{cases_sold}} for dim_date.fiscal_year - 1 (same fiscal quarter / period)'
+    description: 'Cases Sold for the same period of the prior fiscal year. Model MDX: ParallelPeriod over
+      the Fiscal Hierarchy at Fiscal Year, so the query must include a level of the Fiscal Calendar (Fiscal
+      Year works on demo2; Fiscal Quarter and Fiscal Period currently fail, see caveats). Returns NULL
+      where the current period has no data.'
+    ai_context:
+      instructions: 'On demo2 (2026-11-26) this calc errors at Fiscal Quarter and Fiscal Period (''No
+        matching signature for operator = for argument types: INT64, STRING''): the parallel-period key
+        prior_fiscal_year (integer) is compared with the text quarter/period keys. It works at Fiscal
+        Year.'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Cases Sold Prior Year", "type": "derived", "base_table": "fact_sales", "aggregation":
+        "sum", "additivity": "additive", "unit": "cases", "format": "#,##0", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"], "glossary_terms": ["Prior Year"]}'
+  - name: net_sales_yoy_growth_pct
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: ({{net_sales}} - {{net_sales_prior_year}}) / NULLIF({{net_sales_prior_year}}, 0)
+    description: '(Net Sales - Net Sales Prior Year) / Net Sales Prior Year. Non-additive: recompute from
+      the two sums at each grain. FY2026 = +4.96% (demo2). Model MDX: ParallelPeriod over the Fiscal Hierarchy
+      at Fiscal Year, so the query must include a level of the Fiscal Calendar (Fiscal Year works on demo2;
+      Fiscal Quarter and Fiscal Period currently fail, see caveats). Returns NULL where the current period
+      has no data.'
+    ai_context:
+      instructions: 'On demo2 (2026-11-26) this calc errors at Fiscal Quarter and Fiscal Period (''No
+        matching signature for operator = for argument types: INT64, STRING''): the parallel-period key
+        prior_fiscal_year (integer) is compared with the text quarter/period keys. It works at Fiscal
+        Year.'
+      synonyms:
+      - sales growth
+      - YoY growth
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Net Sales YoY Growth %", "type": "derived", "base_table": "fact_sales", "aggregation":
+        "none", "additivity": "non_additive", "unit": "pct", "format": "0.00%", "default_time_grain":
+        "fiscal_year", "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"], "glossary_terms": ["Prior Year"]}'
+  - name: cases_sold_yoy_growth_pct
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: ({{cases_sold}} - {{cases_sold_prior_year}}) / NULLIF({{cases_sold_prior_year}}, 0)
+    description: '(Cases Sold - Cases Sold Prior Year) / Cases Sold Prior Year. Non-additive. Model MDX:
+      ParallelPeriod over the Fiscal Hierarchy at Fiscal Year, so the query must include a level of the
+      Fiscal Calendar (Fiscal Year works on demo2; Fiscal Quarter and Fiscal Period currently fail, see
+      caveats). Returns NULL where the current period has no data.'
+    ai_context:
+      instructions: 'On demo2 (2026-11-26) this calc errors at Fiscal Quarter and Fiscal Period (''No
+        matching signature for operator = for argument types: INT64, STRING''): the parallel-period key
+        prior_fiscal_year (integer) is compared with the text quarter/period keys. It works at Fiscal
+        Year.'
+      synonyms:
+      - volume growth
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Cases Sold YoY Growth %", "type": "derived", "base_table": "fact_sales", "aggregation":
+        "none", "additivity": "non_additive", "unit": "pct", "format": "0.00%", "default_time_grain":
+        "fiscal_year", "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"], "glossary_terms": ["Prior Year"]}'
+  - name: gross_profit_pct_prior_year
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: '{{gross_profit_prior_year}} / NULLIF({{net_sales_prior_year}}, 0)'
+    description: 'Gross Profit Prior Year / Net Sales Prior Year: Gross Profit % for the same period one
+      fiscal year earlier. Ratio of sums at the query grain: compute both sums for the slice and divide;
+      never average line- or row-level ratios. Model MDX: ParallelPeriod over the Fiscal Hierarchy at
+      Fiscal Year, so the query must include a level of the Fiscal Calendar (Fiscal Year works on demo2;
+      Fiscal Quarter and Fiscal Period currently fail, see caveats). Returns NULL where the current period
+      has no data.'
+    ai_context:
+      instructions: 'Ratio of sums: ({{gross_profit_prior_year}}) / ({{net_sales_prior_year}}). Never
+        average a per-row ratio. On demo2 (2026-11-26) this calc errors at Fiscal Quarter and Fiscal Period
+        (''No matching signature for operator = for argument types: INT64, STRING''): the parallel-period
+        key prior_fiscal_year (integer) is compared with the text quarter/period keys. It works at Fiscal
+        Year.'
+      examples:
+      - How did Gross Profit % for protein categories in FY2026 compare with FY2025?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Gross Profit % Prior Year", "type": "ratio", "numerator": "{{gross_profit_prior_year}}",
+        "denominator": "{{net_sales_prior_year}}", "base_table": "fact_sales", "aggregation": "none",
+        "additivity": "non_additive", "unit": "pct", "format": "0.00%", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"], "glossary_terms": ["Prior Year", "Gross
+        Profit %"]}'
+  - name: gross_profit_pct_change_vs_py
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: '{{gross_profit_pct}} - {{gross_profit_pct_prior_year}}'
+    description: 'Gross Profit % minus Gross Profit % Prior Year, in percentage points (formatted as a
+      percent, so -0.0110 reads as -1.10 pts). Non-additive. FY2026 = -1.10 pts (17.78% vs 18.88%). Model
+      MDX: ParallelPeriod over the Fiscal Hierarchy at Fiscal Year, so the query must include a level
+      of the Fiscal Calendar (Fiscal Year works on demo2; Fiscal Quarter and Fiscal Period currently fail,
+      see caveats). Returns NULL where the current period has no data.'
+    ai_context:
+      instructions: 'On demo2 (2026-11-26) this calc errors at Fiscal Quarter and Fiscal Period (''No
+        matching signature for operator = for argument types: INT64, STRING''): the parallel-period key
+        prior_fiscal_year (integer) is compared with the text quarter/period keys. It works at Fiscal
+        Year.'
+      synonyms:
+      - margin change
+      - GP% change
+      - margin erosion
+      examples:
+      - How did Gross Profit % for protein categories in FY2026 compare with FY2025?
+      - Which region had the largest Gross Profit % decline in the second half of FY2026 versus the same
+        period of FY2025, and which operating company and customer type drove it?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Gross Profit % Change vs PY (pts)", "type": "derived", "base_table": "fact_sales",
+        "aggregation": "none", "additivity": "non_additive", "unit": "percentage points", "format": "0.00%",
+        "default_time_grain": "fiscal_year", "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label",
+        "dim_date.fiscal_period_label", "dim_date.calendar_year", "dim_operating_company.business_segment",
+        "dim_operating_company.region", "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name",
+        "dim_category.protein_flag", "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment",
+        "dim_customer.parent_account_name", "dim_supplier.supplier_name", "fact_sales.order_channel"],
+        "glossary_terms": ["Gross Profit %", "Prior Year"]}'
+  - name: net_sales_fiscal_ytd
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM over dim_date rows with the same fiscal_year and date <= current period of {{net_sales}}
+    description: Net Sales from the start of the fiscal year (1 July) through the current member of the
+      Fiscal Calendar (MDX PeriodsToDate at Fiscal Year). Additive within one fiscal year; never sum YTD
+      values across periods.
+    ai_context:
+      instructions: 'Semi-additive: do not sum across dim_date.full_date; take the last value. Needs a
+        Fiscal Calendar level in the query.'
+      synonyms:
+      - YTD sales
+      - fiscal year to date
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Net Sales Fiscal YTD", "type": "derived", "base_table": "fact_sales", "aggregation":
+        "sum", "additivity": "semi_additive", "non_additive_dimension": {"column": "dim_date.full_date",
+        "window": "last"}, "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: gross_profit_fiscal_ytd
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM over dim_date rows with the same fiscal_year and date <= current period of {{gross_profit}}
+    description: Gross Profit from the start of the fiscal year through the current Fiscal Calendar member
+      (PeriodsToDate at Fiscal Year). Never sum YTD values across periods.
+    ai_context:
+      instructions: 'Semi-additive: do not sum across dim_date.full_date; take the last value. Needs a
+        Fiscal Calendar level in the query.'
+      synonyms:
+      - YTD gross profit
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Gross Profit Fiscal YTD", "type": "derived", "base_table": "fact_sales", "aggregation":
+        "sum", "additivity": "semi_additive", "non_additive_dimension": {"column": "dim_date.full_date",
+        "window": "last"}, "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_date.calendar_year", "dim_operating_company.business_segment", "dim_operating_company.region",
+        "dim_operating_company.opco_name", "dim_site.site_type", "dim_category.category_name", "dim_category.protein_flag",
+        "dim_product.brand_type", "dim_customer.customer_type", "dim_customer.customer_segment", "dim_customer.parent_account_name",
+        "dim_supplier.supplier_name", "fact_sales.order_channel"]}'
+  - name: net_sales_vs_plan
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: '{{net_sales}} - {{net_sales_plan}}'
+    description: Net Sales minus Net Sales Plan, in USD. Additive at and above OpCo x category x fiscal
+      period; meaningless below (plan repeats).
+    ai_context:
+      synonyms:
+      - sales variance to plan
+      examples:
+      - How did Net Sales and Gross Profit compare with plan by region in the second half of FY2026?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Net Sales vs Plan", "type": "derived", "base_table": "fact_sales", "aggregation":
+        "sum", "additivity": "additive", "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_operating_company.business_segment", "dim_operating_company.region", "dim_operating_company.opco_name",
+        "dim_category.category_name", "dim_category.category_group"], "glossary_terms": ["Plan"]}'
+  - name: gross_profit_vs_plan
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: '{{gross_profit}} - {{gross_profit_plan}}'
+    description: Gross Profit minus Gross Profit Plan, in USD. Additive at and above OpCo x category x
+      fiscal period.
+    ai_context:
+      synonyms:
+      - GP variance to plan
+      examples:
+      - How did Net Sales and Gross Profit compare with plan by region in the second half of FY2026?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Gross Profit vs Plan", "type": "derived", "base_table": "fact_sales", "aggregation":
+        "sum", "additivity": "additive", "unit": "USD", "format": "$#,##0.00", "default_time_grain": "fiscal_year",
+        "valid_dimensions": ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label",
+        "dim_operating_company.business_segment", "dim_operating_company.region", "dim_operating_company.opco_name",
+        "dim_category.category_name", "dim_category.category_group"], "glossary_terms": ["Plan"]}'
+  - name: net_sales_vs_plan_pct
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: (SUM(fact_sales.gross_sales_amount - fact_sales.discount_amount - fact_sales.return_amount)
+          - SUM(fact_sales_plan.net_sales_plan)) / NULLIF(SUM(fact_sales_plan.net_sales_plan), 0)
+    description: '(Net Sales - Net Sales Plan) / Net Sales Plan. Ratio of sums at the query grain: compute
+      both sums for the slice and divide; never average line- or row-level ratios. Use at OpCo / region
+      / segment x category x fiscal period or above.'
+    ai_context:
+      instructions: 'Ratio of sums: ({{net_sales_vs_plan}}) / ({{net_sales_plan}}). Never average a per-row
+        ratio. Aggregate actuals and plan separately to the comparison grain before dividing; joining
+        fact_sales to fact_sales_plan row by row fans out both.'
+      synonyms:
+      - attainment vs plan
+      examples:
+      - How did Net Sales and Gross Profit compare with plan by region in the second half of FY2026?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Net Sales vs Plan %", "type": "ratio", "numerator": "{{net_sales_vs_plan}}", "denominator":
+        "{{net_sales_plan}}", "base_table": "fact_sales", "aggregation": "none", "additivity": "non_additive",
+        "unit": "pct", "format": "0.00%", "default_time_grain": "fiscal_year", "valid_dimensions": ["dim_date.fiscal_year",
+        "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label", "dim_operating_company.business_segment",
+        "dim_operating_company.region", "dim_operating_company.opco_name", "dim_category.category_name",
+        "dim_category.category_group"], "glossary_terms": ["Plan"]}'
+  - name: gross_profit_vs_plan_pct
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: (SUM(fact_sales.gross_sales_amount - fact_sales.discount_amount - fact_sales.return_amount
+          - fact_sales.cogs_amount) - SUM(fact_sales_plan.gross_profit_plan)) / NULLIF(SUM(fact_sales_plan.gross_profit_plan),
+          0)
+    description: '(Gross Profit - Gross Profit Plan) / Gross Profit Plan. Ratio of sums at the query grain:
+      compute both sums for the slice and divide; never average line- or row-level ratios. Use at plan
+      grain or above.'
+    ai_context:
+      instructions: 'Ratio of sums: ({{gross_profit_vs_plan}}) / ({{gross_profit_plan}}). Never average
+        a per-row ratio.'
+      examples:
+      - How did Net Sales and Gross Profit compare with plan by region in the second half of FY2026?
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Gross Profit vs Plan %", "type": "ratio", "numerator": "{{gross_profit_vs_plan}}",
+        "denominator": "{{gross_profit_plan}}", "base_table": "fact_sales", "aggregation": "none", "additivity":
+        "non_additive", "unit": "pct", "format": "0.00%", "default_time_grain": "fiscal_year", "valid_dimensions":
+        ["dim_date.fiscal_year", "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label", "dim_operating_company.business_segment",
+        "dim_operating_company.region", "dim_operating_company.opco_name", "dim_category.category_name",
+        "dim_category.category_group"], "glossary_terms": ["Plan"]}'
+  - name: gross_profit_pct_plan
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: SUM(fact_sales_plan.gross_profit_plan) / NULLIF(SUM(fact_sales_plan.net_sales_plan),
+          0)
+    description: 'Gross Profit Plan / Net Sales Plan: the planned margin. Ratio of sums at the query grain:
+      compute both sums for the slice and divide; never average line- or row-level ratios.'
+    ai_context:
+      instructions: 'Ratio of sums: ({{gross_profit_plan}}) / ({{net_sales_plan}}). Never average a per-row
+        ratio.'
+    custom_extensions:
+    - vendor_name: COMMON
+      data: '{"label": "Gross Profit % Plan", "type": "ratio", "numerator": "{{gross_profit_plan}}", "denominator":
+        "{{net_sales_plan}}", "base_table": "fact_sales_plan", "aggregation": "none", "additivity": "non_additive",
+        "unit": "pct", "format": "0.00%", "default_time_grain": "fiscal_year", "valid_dimensions": ["dim_date.fiscal_year",
+        "dim_date.fiscal_quarter_label", "dim_date.fiscal_period_label", "dim_operating_company.business_segment",
+        "dim_operating_company.region", "dim_operating_company.opco_name", "dim_category.category_name",
+        "dim_category.category_group"], "glossary_terms": ["Plan", "Gross Profit %"]}'
+  custom_extensions:
+  - vendor_name: COMMON
+    data: '{"domain": "Foodservice Distribution", "currency": "USD", "window": {"start": "2023-07-01",
+      "end": "2026-06-30", "grain": "day", "current_period": "2026-06-30"}, "synthetic": true, "glossary":
+      [{"term": "Net Sales", "definition": "Revenue after off-invoice discounts and returns: gross sales
+      - discounts - returns, in USD. Defined once in the semantic model.", "business_rules": "Never use
+      gross_sales_amount as revenue. Sum the components per line, then aggregate.", "synonyms": ["revenue",
+      "sales", "net revenue"], "related_terms": ["Gross Profit", "Gross Profit %"], "columns": ["fact_sales.net_sales_amount",
+      "fact_sales.gross_sales_amount", "fact_sales.discount_amount", "fact_sales.return_amount"], "metrics":
+      ["net_sales", "gross_sales", "discounts", "returns"]}, {"term": "Gross Profit", "abbreviation":
+      "GP", "definition": "Net Sales less cost of goods sold, in USD.", "business_rules": "Additive. Margin
+      dollars, not a percentage.", "synonyms": ["GP", "margin dollars"], "related_terms": ["Net Sales",
+      "Gross Profit %"], "columns": ["fact_sales.gross_profit_amount", "fact_sales.cogs_amount"], "metrics":
+      ["gross_profit", "cost_of_goods_sold"]}, {"term": "Gross Profit %", "abbreviation": "GP%", "definition":
+      "Gross Profit divided by Net Sales for the slice being reported.", "business_rules": "Ratio of sums
+      at the query grain. Averaging line or row margins, or dividing by gross sales, gives different and
+      wrong numbers (FY2026 governed 17.78%).", "synonyms": ["gross margin", "margin %", "GP%"], "related_terms":
+      ["Gross Profit", "Net Sales"], "columns": [], "metrics": ["gross_profit_pct", "gross_profit_pct_prior_year",
+      "gross_profit_pct_change_vs_py", "gross_profit_pct_plan"]}, {"term": "Cases Sold", "definition":
+      "Cases shipped less cases returned; the governed volume measure.", "business_rules": "Use Cases
+      Sold, not Cases Shipped, for volume and per-case ratios.", "synonyms": ["cases", "volume"], "related_terms":
+      ["Net Sales"], "columns": ["fact_sales.cases_sold", "fact_sales.cases_shipped", "fact_sales.cases_returned"],
+      "metrics": ["cases_sold", "cases_shipped", "cases_returned"]}, {"term": "Private Label", "definition":
+      "Products sold under the distributor''s own (house) brands, as opposed to national brands; dim_product.brand_type
+      <> ''National Brand''.", "business_rules": "Private label carries a much higher Gross Profit % than
+      national brands (23.08% vs 15.02% in FY2026), so mix shifts toward it raise margin.", "synonyms":
+      ["house brand", "own brand", "exclusive brand"], "related_terms": ["Gross Profit %"], "columns":
+      ["dim_product.brand_type", "dim_supplier.is_sysco_brand_packer", "dim_supplier.private_label_packer_flag"],
+      "metrics": ["cases_sold"]}, {"term": "Local vs National", "definition": "Customer type: Local (street,
+      independent operators) vs National (contract and chain accounts).", "business_rules": "Local customers
+      earn about twice the Gross Profit % of National customers.", "synonyms": ["street vs contract",
+      "customer type"], "related_terms": ["Gross Profit %"], "columns": ["dim_customer.customer_type"],
+      "metrics": ["gross_profit_pct", "net_sales_per_case"]}, {"term": "Protein", "definition": "Center-of-plate
+      protein categories: Meat, Seafood and Poultry (dim_category.is_protein).", "synonyms": ["center
+      of plate", "proteins"], "related_terms": ["Gross Profit %"], "columns": ["dim_category.is_protein",
+      "dim_category.protein_flag"], "metrics": ["gross_profit_pct"]}, {"term": "Operating Company", "abbreviation":
+      "OpCo", "definition": "A distribution business unit that sells to and serves customers; it owns
+      one or more distribution sites.", "synonyms": ["OpCo", "business unit"], "related_terms": [], "columns":
+      ["dim_operating_company.opco_id", "dim_operating_company.opco_code", "dim_site.opco_id"], "metrics":
+      []}, {"term": "Fiscal Year", "abbreviation": "FY", "definition": "July-June year named by its ending
+      calendar year (FY2026 = July 2025 - June 2026).", "business_rules": "Q3 + Q4 = second half (January-June).
+      Prior-year comparisons use the same fiscal period one fiscal year earlier.", "synonyms": ["FY"],
+      "related_terms": ["Prior Year"], "columns": ["dim_date.fiscal_year", "dim_date.fiscal_year_label"],
+      "metrics": []}, {"term": "Prior Year", "abbreviation": "PY", "definition": "The same fiscal period
+      one fiscal year earlier.", "synonyms": ["last year", "LY", "year over year"], "related_terms": ["Fiscal
+      Year"], "columns": ["dim_date.prior_fiscal_year"], "metrics": ["net_sales_prior_year", "gross_profit_prior_year",
+      "net_sales_yoy_growth_pct", "gross_profit_pct_change_vs_py"]}, {"term": "Plan", "definition": "Monthly
+      budget of Net Sales, Gross Profit and cases by operating company and category.", "business_rules":
+      "Compare to actuals only at operating company / region / segment x category x fiscal period or above.",
+      "synonyms": ["budget", "target", "forecast"], "related_terms": ["Net Sales", "Gross Profit"], "columns":
+      ["fact_sales_plan.net_sales_plan", "fact_sales_plan.gross_profit_plan", "fact_sales_plan.cases_plan"],
+      "metrics": ["net_sales_plan", "gross_profit_plan", "net_sales_vs_plan_pct", "gross_profit_vs_plan_pct"]}],
+      "hierarchies": [{"name": "Fiscal Calendar", "table": "dim_date", "description": "Fiscal Year > Fiscal
+      Quarter > Fiscal Period > Day (July-June fiscal year, named by ending year). The model''s primary
+      time hierarchy; all prior-year and YTD calcs use it.", "levels": [{"name": "Fiscal Year", "column":
+      "fiscal_year"}, {"name": "Fiscal Quarter", "column": "fiscal_quarter_label"}, {"name": "Fiscal Period",
+      "column": "fiscal_period_label"}, {"name": "Day", "column": "date_key"}]}, {"name": "Calendar",
+      "table": "dim_date", "description": "Calendar Year > Calendar Quarter > Calendar Month > Day (January-December);
+      shares the Day level with the fiscal hierarchy.", "levels": [{"name": "Calendar Year", "column":
+      "calendar_year"}, {"name": "Calendar Quarter", "column": "calendar_quarter_key"}, {"name": "Calendar
+      Month", "column": "year_month"}, {"name": "Day", "column": "date_key"}]}, {"name": "Organization",
+      "table": "dim_operating_company", "description": "Business Segment > Region > Operating Company
+      > Site. Region is keyed (business_segment, region). Sales join at Site, plan at Operating Company.",
+      "levels": [{"name": "Business Segment", "column": "dim_operating_company.business_segment"}, {"name":
+      "Region", "column": "dim_operating_company.region"}, {"name": "Operating Company", "column": "dim_operating_company.opco_id"},
+      {"name": "Site", "column": "dim_site.site_id"}]}, {"name": "Product Category", "table": "dim_product",
+      "description": "Category Group > Category > Subcategory > Product. Sales join at Product, plan at
+      Category.", "levels": [{"name": "Category Group", "column": "dim_category.category_group"}, {"name":
+      "Category", "column": "dim_category.category_id"}, {"name": "Subcategory", "column": "dim_product.subcategory"},
+      {"name": "Product", "column": "dim_product.product_id"}]}, {"name": "Brand", "table": "dim_product",
+      "description": "Brand Type (private label vs national) > Brand Name > Product; shares the Product
+      level with the category hierarchy.", "levels": [{"name": "Brand Type", "column": "brand_type"},
+      {"name": "Brand Name", "column": "brand_name"}, {"name": "Product", "column": "product_id"}]}, {"name":
+      "Customer", "table": "dim_customer", "description": "Customer Type > Customer Segment > Parent Account
+      > Customer.", "levels": [{"name": "Customer Type", "column": "customer_type"}, {"name": "Customer
+      Segment", "column": "customer_segment"}, {"name": "Parent Account", "column": "parent_account_name"},
+      {"name": "Customer", "column": "customer_id"}]}, {"name": "Supplier", "table": "dim_supplier", "description":
+      "Supplier Type > Supplier.", "levels": [{"name": "Supplier Type", "column": "supplier_type"}, {"name":
+      "Supplier", "column": "supplier_id"}]}], "nlqs": [{"id": "NLQ1", "question": "What were Net Sales,
+      Gross Profit and Gross Profit % by operating company in FY2026?", "intent": "Rank operating companies
+      on revenue and margin for the latest fiscal year.", "metrics": ["net_sales", "gross_profit", "gross_profit_pct"],
+      "dimensions": ["dim_operating_company.business_segment", "dim_operating_company.opco_name"], "filters":
+      ["dim_date.fiscal_year = 2026"], "time_resolution": "FY2026 = 2025-07-01 through 2026-06-30", "answer_summary":
+      "23 OpCos summing to $308.80M Net Sales and $54.91M Gross Profit (17.78%). The largest, OpCo 002
+      (Northeast), has $19.74M at 18.93%; the three chain-distribution OpCos run at 7.7-7.8% against 17.5-19.6%
+      for the rest.", "smoke_test": "nlq_smoke_tests.sql#NLQ 1", "provenance": "reconstructed", "verified":
+      {"by": "atscale_model", "date": "2026-11-26"}}, {"id": "NLQ2", "question": "How did Gross Profit
+      % for protein categories in FY2026 compare with FY2025?", "intent": "See whether protein margins
+      eroded year over year and which protein category moved most.", "metrics": ["gross_profit_pct", "gross_profit_pct_prior_year",
+      "gross_profit_pct_change_vs_py"], "dimensions": ["dim_category.protein_flag", "dim_category.category_name"],
+      "filters": ["dim_date.fiscal_year = 2026"], "time_resolution": "FY2026 vs FY2025 (fiscal years,
+      July-June)", "answer_summary": "Protein 15.33% vs 17.62% (-2.29 pts) while non-protein held at 19.90%
+      vs 19.96%; Poultry, Meat and Seafood each fell about 2.3 pts.", "smoke_test": "nlq_smoke_tests.sql#NLQ
+      2", "provenance": "reconstructed", "verified": {"by": "atscale_model", "date": "2026-11-26"}}, {"id":
+      "NLQ3", "question": "What share of cases sold is private label, and how does its Gross Profit %
+      compare with national brands, by fiscal year?", "intent": "Track the private-label mix and its margin
+      premium.", "metrics": ["cases_sold", "gross_profit_pct"], "dimensions": ["dim_product.brand_type",
+      "dim_date.fiscal_year"], "filters": [], "time_resolution": "FY2024-FY2026", "answer_summary": "Private-label
+      share of cases rises 30.6% -> 32.8% -> 34.8% (FY2024-FY2026); FY2026 GP% 23.08% private label vs
+      15.02% national brand.", "smoke_test": "nlq_smoke_tests.sql#NLQ 3", "provenance": "reconstructed",
+      "verified": {"by": "atscale_model", "date": "2026-11-26"}}, {"id": "NLQ4", "question": "How do Local
+      and National customers compare on Gross Profit % and Net Sales per case in each business segment
+      in FY2026?", "intent": "Contrast the street (Local) and contract (National) customer economics by
+      segment.", "metrics": ["gross_profit_pct", "net_sales_per_case"], "dimensions": ["dim_operating_company.business_segment",
+      "dim_customer.customer_type"], "filters": ["dim_date.fiscal_year = 2026"], "time_resolution": "FY2026",
+      "answer_summary": "Local about 23.7-24.0% GP at about $78.6-78.8 per case; National about 12.1-12.2%
+      at about $67.7-68.1 per case; the chain-distribution segment is National-only at 7.73% and $70.37
+      per case.", "smoke_test": "nlq_smoke_tests.sql#NLQ 4", "provenance": "reconstructed", "verified":
+      {"by": "atscale_model", "date": "2026-11-26"}}, {"id": "NLQ5", "question": "Which region had the
+      largest Gross Profit % decline in the second half of FY2026 versus the same period of FY2025, and
+      which operating company and customer type drove it?", "intent": "Find where margin eroded most in
+      H2 and drill to the responsible OpCo and customer type.", "metrics": ["gross_profit_pct", "gross_profit_pct_change_vs_py"],
+      "dimensions": ["dim_operating_company.business_segment", "dim_operating_company.region", "dim_operating_company.opco_code",
+      "dim_customer.customer_type"], "filters": ["dim_date.fiscal_quarter IN (3, 4)", "dim_date.fiscal_year
+      IN (2025, 2026)"], "time_resolution": "H2 = fiscal Q3-Q4: 2026-01-01..2026-06-30 vs 2025-01-01..2025-06-30",
+      "answer_summary": "U.S. Foodservice Southwest: 20.31% -> 16.95% (-3.36 pts), versus -0.85 to -1.37
+      pts elsewhere. Driver: OpCo 010 Local customers, 24.98% -> 17.27% (-7.71 pts).", "smoke_test": "nlq_smoke_tests.sql#NLQ
+      5", "provenance": "reconstructed", "verified": {"by": "atscale_model", "date": "2026-11-26"}}, {"id":
+      "NLQ6", "question": "How did Net Sales and Gross Profit compare with plan by region in the second
+      half of FY2026?", "intent": "Plan attainment by region for H2, revenue and margin.", "metrics":
+      ["net_sales_vs_plan_pct", "gross_profit_vs_plan_pct", "net_sales", "net_sales_plan", "gross_profit",
+      "gross_profit_plan"], "dimensions": ["dim_operating_company.business_segment", "dim_operating_company.region"],
+      "filters": ["dim_date.fiscal_year = 2026", "dim_date.fiscal_quarter IN (3, 4)"], "time_resolution":
+      "H2 FY2026 = 2026-01-01..2026-06-30", "answer_summary": "Gross Profit misses plan in 9 of 10 regions;
+      worst is Southwest, +3.12% on Net Sales but -14.76% on Gross Profit. Only the chain-distribution
+      West region beats GP plan (+0.71%).", "smoke_test": "nlq_smoke_tests.sql#NLQ 6", "provenance": "reconstructed",
+      "verified": {"by": "atscale_model", "date": "2026-11-26"}}], "metadata_source": "metadata/catalog.yaml"}'

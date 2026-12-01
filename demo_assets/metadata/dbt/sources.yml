@@ -1,0 +1,1931 @@
+# dbt sources for foodservice_sales_margin, rendered from metadata/catalog.yaml.
+# Copy into a dbt project's models/ directory. Requires dbt >= 1.8 (data_tests).
+# Metrics, glossary and NLQs are not dbt source properties: see catalog.yaml / OSI.
+version: 2
+sources:
+- name: foodservice_sales_margin
+  description: Synthetic invoice-line sales and monthly plan data for a broadline foodservice distributor,
+    in a star schema of two facts (fact_sales, fact_sales_plan) and seven dimensions (date with a July-June
+    fiscal calendar, operating company, distribution site, category, product, customer, supplier). It
+    covers fiscal years FY2024 to FY2026 (2023-07-01 to 2026-06-30) for 23 operating companies in three
+    business segments, with about $309M of Net Sales and 4.2M cases in FY2026. It answers revenue, gross
+    profit, margin, volume, private-label mix, customer-type, supplier and plan-versus-actual questions
+    by organization, product, customer and fiscal period. The data lives in BigQuery (atscale-sales-demo.foodservice_sales_margin_demo)
+    behind an AtScale SML model; this catalog was backfilled from that model and its README without access
+    to the data.
+  database: atscale-sales-demo
+  schema: foodservice_sales_margin_demo
+  meta:
+    title: Foodservice Sales & Margin Analytics
+    domain: Foodservice Distribution
+    warehouse: bigquery
+    currency: USD
+    window:
+      start: '2023-07-01'
+      end: '2026-06-30'
+      grain: day
+      current_period: '2026-06-30'
+    synthetic: true
+    agent_context:
+      current_period: '2026-06-30'
+      default_time_column: fact_sales.invoice_date_key
+      instructions:
+      - Resolve 'this year', 'current', 'latest' and 'YTD' against FY2026 (2025-07-01 to 2026-06-30),
+        the last fiscal year in the data, not today's date. 'Last year' = FY2025.
+      - Fiscal years run July-June and are named by their ending year. H1 = fiscal quarters 1-2 (July-December),
+        H2 = quarters 3-4 (January-June).
+      - Compute Net Sales as SUM(gross_sales_amount - discount_amount - return_amount), Gross Profit as
+        that minus SUM(cogs_amount), and Cases Sold as SUM(cases_shipped - cases_returned).
+      - Compute Gross Profit % as SUM(gross profit) / SUM(net sales) at the grain of the answer. Never
+        average line margins and never divide by gross sales.
+      - Reach operating company, region and business segment for actuals through fact_sales.site_id ->
+        dim_site.opco_id -> dim_operating_company, as the model does.
+      - 'Group regions by (business_segment, region): Midwest, Southeast and West exist in two segments.'
+      - Compare plan only at operating company / region / segment x category x fiscal period or above.
+        Aggregate actuals and plan separately to that grain, then join.
+      - Private label = dim_product.brand_type <> 'National Brand'.
+      - Refer to operating companies by opco_code in shared output; the stored OpCo, site, brand-type,
+        order-channel and segment labels carry a company brand.
+      - In the AtScale model, use Gross Profit % Prior Year / Change vs PY with Fiscal Year; at Fiscal
+        Quarter or Period they currently fail, so compare two fiscal years with Fiscal Quarter Number
+        as a filter instead.
+      pitfalls:
+      - Averaging line-level margins gives about 18.58% for FY2026 instead of the governed 17.78%. Divide
+        summed Gross Profit by summed Net Sales.
+      - Grouping by region alone merges the U.S. and chain-distribution regions that share a name. Group
+        by business_segment and region together.
+      - Joining fact_sales to fact_sales_plan on operating company and date fans out both sides and multiplies
+        plan. Aggregate each fact to the comparison grain first, then join.
+      - Slicing plan by site, product, customer, supplier or order channel in the model returns the parent
+        plan value repeated. Keep plan at OpCo x category x fiscal period or above.
+      - Prior-year calcs (Net Sales Prior Year, Gross Profit % Prior Year, Change vs PY) error on demo2
+        at Fiscal Quarter and Fiscal Period. Query them at Fiscal Year, or compute both years' Gross Profit
+        % with a Fiscal Quarter Number filter.
+    metadata_source: metadata/catalog.yaml
+  tables:
+  - name: dim_date
+    description: 'Calendar day dimension with both a July-June fiscal calendar and a January-December
+      calendar. The fiscal year is named by the calendar year in which it ends (FY2026 = 2025-07-01 to
+      2026-06-30). Both facts join here at the day level: sales on invoice_date_key, plan on plan_month_key
+      (the first day of each fiscal period).'
+    meta:
+      label: Date
+      role: dimension
+      scd_type: 0
+      grain: one row per calendar day
+      business_purpose: Gives every sales and plan number a shared time axis so fiscal-year, quarter,
+        period and calendar rollups and year-over-year comparisons line up across actuals and plan.
+      synonyms:
+      - calendar
+      - date dimension
+      - fiscal calendar
+      natural_key:
+      - date_key
+      time_column: full_date
+      refresh_cadence: static synthetic demo data, FY2024-FY2026
+      lineage:
+        source_file: BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_date (no CSV in this
+          bundle)
+        generator: not in this bundle (the original demo-data bundle archive is referenced by the SML
+          README but is not in the repo)
+        method: Synthetic foodservice-distribution data from a demo-data bundle generator; the semantic
+          model was built on it. Column meanings come from the SML datasets, dimensions and metrics and
+          the model README.
+      known_limitations:
+      - No declared primary key in the source; uniqueness of the natural key has not been verified.
+      - 'Row count unknown: no data or profile was available to this backfill.'
+      tags:
+      - dimension
+      derived_columns:
+      - name: prior_fiscal_year
+        expression: dim_date.fiscal_year - 1
+        description: Fiscal year minus one; the model's parallel-period key for prior-year calculations
+          at Fiscal Quarter and Fiscal Period.
+      - name: prior_calendar_year
+        expression: dim_date.calendar_year - 1
+        description: Calendar year minus one; the parallel-period key for the Calendar hierarchy.
+      - name: calendar_quarter_key
+        expression: dim_date.calendar_year * 10 + dim_date.calendar_quarter
+        description: Sortable calendar quarter key, year x 10 + quarter (e.g. 20261); key of the Calendar
+          Quarter level.
+      - name: calendar_quarter_label
+        expression: CONCAT(CAST(dim_date.calendar_year AS STRING), ' Q', CAST(dim_date.calendar_quarter
+          AS STRING))
+        description: Calendar quarter display label, for example '2026 Q1'.
+      - name: calendar_month_label
+        expression: CONCAT(dim_date.calendar_month_name, ' ', CAST(dim_date.calendar_year AS STRING))
+        description: Calendar month display label, for example 'January 2026'.
+      - name: weekend_flag
+        expression: CASE WHEN dim_date.is_weekend THEN 'Weekend' ELSE 'Weekday' END
+        description: 'Readable weekend flag: ''Weekend'' or ''Weekday''.'
+    columns:
+    - name: date_key
+      description: Surrogate key of the calendar day (an integer, by its use as plan_month_key most likely
+        YYYYMMDD). fact_sales.invoice_date_key and fact_sales_plan.plan_month_key join to it; it is the
+        key of the Day level in both the Fiscal Calendar and Calendar hierarchies.
+      data_type: INT64
+      meta:
+        label: Date Key
+        logical_type: identifier
+        semantic_role: key
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Fiscal Calendar
+          level: Day
+      data_tests:
+      - not_null
+      - unique
+    - name: full_date
+      description: The calendar date this row describes. It is the display name of the Day level in the
+        semantic model.
+      data_type: DATE
+      meta:
+        label: Date
+        logical_type: date
+        semantic_role: time
+        classification:
+          pii: none
+          sensitivity: internal
+        synonyms:
+        - date
+        - day
+      data_tests:
+      - not_null
+    - name: day_of_week_num
+      description: Number of the weekday within the week. The convention (which day is 1) is not documented
+        in the SML; sort by it rather than relying on specific values.
+      data_type: INT64
+      meta:
+        label: Day of Week Number
+        logical_type: integer
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: day_of_week_name
+      description: Weekday name (Monday to Sunday); the model's Day of Week attribute.
+      data_type: STRING
+      meta:
+        label: Day of Week
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        synonyms:
+        - weekday
+      data_tests:
+      - not_null
+    - name: is_weekend
+      description: True when the date falls on a Saturday or Sunday. The model shows it as the Weekday
+        or Weekend attribute (weekend_flag).
+      data_type: BOOL
+      meta:
+        label: Is Weekend
+        logical_type: boolean
+        semantic_role: flag
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: week_start_date
+      description: First day of the week that contains the date. Not used by the semantic model.
+      data_type: DATE
+      meta:
+        label: Week Start Date
+        logical_type: date
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: calendar_month_num
+      description: Calendar month number, 1 = January to 12 = December.
+      data_type: INT64
+      meta:
+        label: Calendar Month Number
+        logical_type: integer
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: calendar_month_name
+      description: Calendar month name (January to December); the model's Month Name attribute.
+      data_type: STRING
+      meta:
+        label: Calendar Month Name
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        synonyms:
+        - month name
+      data_tests:
+      - not_null
+    - name: calendar_quarter
+      description: Calendar quarter number 1-4 (Q1 = January-March).
+      data_type: INT64
+      meta:
+        label: Calendar Quarter Number
+        logical_type: integer
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: calendar_year
+      description: Calendar year (January-December); top level of the Calendar hierarchy.
+      data_type: INT64
+      meta:
+        label: Calendar Year
+        logical_type: integer
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Calendar
+          level: Calendar Year
+      data_tests:
+      - not_null
+    - name: year_month
+      description: Calendar month as a sortable text key (the key of the model's Calendar Month level;
+        its exact format, likely 'YYYY-MM', is not documented in the SML).
+      data_type: STRING
+      meta:
+        label: Year-Month
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Calendar
+          level: Calendar Month
+      data_tests:
+      - not_null
+    - name: month_start_date
+      description: First day of the calendar month that contains the date. Not used by the semantic model.
+      data_type: DATE
+      meta:
+        label: Month Start Date
+        logical_type: date
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: fiscal_year
+      description: Fiscal year July-June, named by its ending year (2026 = 2025-07-01 to 2026-06-30).
+        Key of the Fiscal Year level; the data covers 2024-2026.
+      data_type: INT64
+      meta:
+        label: Fiscal Year
+        logical_type: integer
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        synonyms:
+        - FY
+        allowed_values:
+        - value: 2024
+          meaning: 2023-07-01 to 2024-06-30
+        - value: 2025
+          meaning: 2024-07-01 to 2025-06-30
+        - value: 2026
+          meaning: 2025-07-01 to 2026-06-30 (latest, current year)
+        hierarchy:
+          name: Fiscal Calendar
+          level: Fiscal Year
+        caveats:
+        - dim_date may hold days outside the fact window; the allowed values list the fiscal years seen
+          through the model (FY2024-FY2026).
+      data_tests:
+      - not_null
+      - accepted_values:
+          values:
+          - 2024
+          - 2025
+          - 2026
+          quote: false
+    - name: fiscal_year_label
+      description: Display label of the fiscal year, for example 'FY2026'. Filter on this text in the
+        AtScale model (the Fiscal Year attribute returns it).
+      data_type: STRING
+      meta:
+        label: Fiscal Year Label
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        example_values:
+        - FY2024
+        - FY2025
+        - FY2026
+      data_tests:
+      - not_null
+    - name: fiscal_quarter
+      description: Quarter number within the fiscal year, 1-4 (Q1 = July-September, Q3 = January-March).
+        Q3+Q4 = the second half (H2) of the fiscal year.
+      data_type: INT64
+      meta:
+        label: Fiscal Quarter Number
+        logical_type: integer
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: fiscal_quarter_label
+      description: Fiscal quarter label, for example 'FY2026 Q3' (= January-March 2026). Key and name
+        of the Fiscal Quarter level.
+      data_type: STRING
+      meta:
+        label: Fiscal Quarter
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Fiscal Calendar
+          level: Fiscal Quarter
+        example_values:
+        - FY2024 Q1
+        - FY2026 Q3
+      data_tests:
+      - not_null
+    - name: fiscal_month_num
+      description: Period (month) number within the fiscal year, 1 = July to 12 = June.
+      data_type: INT64
+      meta:
+        label: Fiscal Period Number
+        logical_type: integer
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: fiscal_period_label
+      description: Fiscal period label, for example 'FY2026 P07' (= January 2026). Key and name of the
+        Fiscal Period level.
+      data_type: STRING
+      meta:
+        label: Fiscal Period
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Fiscal Calendar
+          level: Fiscal Period
+        example_values:
+        - FY2024 P01
+        - FY2026 P07
+      data_tests:
+      - not_null
+  - name: dim_operating_company
+    description: 'Operating companies (OpCos), the distribution business units that sell to customers,
+      with their business segment, region, country and headquarters city. 23 OpCos have sales in FY2026
+      across three business segments: U.S. Foodservice, International Foodservice and a chain-distribution
+      segment that serves national restaurant chains. The plan fact joins here directly; the sales fact
+      reaches it through dim_site.'
+    meta:
+      label: Operating Company
+      role: dimension
+      scd_type: 1
+      grain: one row per operating company (OpCo)
+      business_purpose: Supports the Business Segment > Region > Operating Company > Site rollup for sales,
+        margin and plan-versus-actual comparisons.
+      synonyms:
+      - OpCo
+      - operating company
+      - business unit
+      natural_key:
+      - opco_id
+      refresh_cadence: static synthetic demo data, FY2024-FY2026
+      lineage:
+        source_file: BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_operating_company (no
+          CSV in this bundle)
+        generator: not in this bundle (the original demo-data bundle archive is referenced by the SML
+          README but is not in the repo)
+        method: Synthetic foodservice-distribution data from a demo-data bundle generator; the semantic
+          model was built on it. Column meanings come from the SML datasets, dimensions and metrics and
+          the model README.
+      known_limitations:
+      - No declared primary key in the source; uniqueness of the natural key has not been verified.
+      - 'Row count unknown: no data or profile was available to this backfill.'
+      tags:
+      - dimension
+    columns:
+    - name: opco_id
+      description: Surrogate key of the operating company. dim_site.opco_id and fact_sales_plan.opco_id
+        join to it; it is the key of the Operating Company level.
+      data_type: INT64
+      meta:
+        label: OpCo ID
+        logical_type: identifier
+        semantic_role: key
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Organization
+          level: Operating Company
+      data_tests:
+      - not_null
+      - unique
+    - name: opco_code
+      description: Three-digit operating company code stored as text, for example '001'. U.S. Foodservice
+        OpCos are 001-016, International 101-104 and the chain-distribution segment 201-203. Use it to
+        name an OpCo in shared material.
+      data_type: STRING
+      meta:
+        label: OpCo Code
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        example_values:
+        - '001'
+        - '010'
+        - '101'
+        - '201'
+      data_tests:
+      - not_null
+    - name: opco_name
+      description: Operating company display name; name column of the Operating Company level. The stored
+        names carry the distributor's brand plus a city or region.
+      data_type: STRING
+      meta:
+        label: Operating Company
+        logical_type: name
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        caveats:
+        - The stored names contain a company brand; refer to OpCos by opco_code in customer-facing material.
+      data_tests:
+      - not_null
+    - name: business_segment
+      description: 'Reporting segment of the OpCo and top level of the Organization hierarchy: ''U.S.
+        Foodservice'', ''International Foodservice'', and a third value for the chain-distribution segment
+        (national restaurant chains, structurally lower margin, about 7.7% Gross Profit % in FY2026).
+        The third value''s stored label is a company brand, so it is not repeated here: select it as business_segment
+        NOT IN (''U.S. Foodservice'', ''International Foodservice'').'
+      data_type: STRING
+      meta:
+        label: Business Segment
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Organization
+          level: Business Segment
+        example_values:
+        - U.S. Foodservice
+        - International Foodservice
+        values_complete: false
+      data_tests:
+      - not_null
+    - name: region
+      description: Sales region within the business segment. The model keys the Region level on (business_segment,
+        region) because the same region name (Midwest, Southeast, West) exists in more than one segment;
+        group by both columns. The Region Name attribute slices across segments.
+      data_type: STRING
+      meta:
+        label: Region
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        allowed_values:
+        - value: Northeast
+          meaning: U.S. Northeast
+        - value: Southeast
+          meaning: U.S. Southeast (also a chain-distribution region)
+        - value: Midwest
+          meaning: U.S. Midwest (also a chain-distribution region)
+        - value: Southwest
+          meaning: U.S. Southwest
+        - value: West
+          meaning: U.S. West (also a chain-distribution region)
+        - value: Canada
+          meaning: 'International: Canada'
+        - value: UK & Ireland
+          meaning: 'International: United Kingdom and Ireland'
+        hierarchy:
+          name: Organization
+          level: Region
+      data_tests:
+      - not_null
+      - accepted_values:
+          values:
+          - Northeast
+          - Southeast
+          - Midwest
+          - Southwest
+          - West
+          - Canada
+          - UK & Ireland
+    - name: country
+      description: Country of the operating company.
+      data_type: STRING
+      meta:
+        label: Country
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        allowed_values:
+        - value: USA
+          meaning: USA
+        - value: Canada
+          meaning: Canada
+        - value: United Kingdom
+          meaning: United Kingdom
+        - value: Ireland
+          meaning: Ireland
+      data_tests:
+      - not_null
+      - accepted_values:
+          values:
+          - USA
+          - Canada
+          - United Kingdom
+          - Ireland
+    - name: city
+      description: Headquarters city of the operating company. Not exposed in the semantic model.
+      data_type: STRING
+      meta:
+        label: City
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+    - name: state_province
+      description: State or province of the operating company headquarters. Not exposed in the model (the
+        model's state_province attribute comes from dim_site).
+      data_type: STRING
+      meta:
+        label: State / Province
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+  - name: dim_site
+    description: Distribution sites (DCs). Each site belongs to exactly one operating company through
+      opco_id. The sales fact joins here on site_id, which is how the model reaches Operating Company,
+      Region and Business Segment for actuals.
+    meta:
+      label: Distribution Site
+      role: dimension
+      scd_type: 1
+      grain: one row per distribution site (distribution center)
+      business_purpose: Lowest level of the Organization hierarchy; supports site-type comparisons (broadline,
+        satellite, specialty meat and seafood, chain distribution).
+      synonyms:
+      - DC
+      - distribution center
+      - site
+      - warehouse
+      natural_key:
+      - site_id
+      refresh_cadence: static synthetic demo data, FY2024-FY2026
+      lineage:
+        source_file: BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_site (no CSV in this
+          bundle)
+        generator: not in this bundle (the original demo-data bundle archive is referenced by the SML
+          README but is not in the repo)
+        method: Synthetic foodservice-distribution data from a demo-data bundle generator; the semantic
+          model was built on it. Column meanings come from the SML datasets, dimensions and metrics and
+          the model README.
+      known_limitations:
+      - No declared primary key in the source; uniqueness of the natural key has not been verified.
+      - 'Row count unknown: no data or profile was available to this backfill.'
+      tags:
+      - dimension
+    columns:
+    - name: site_id
+      description: Surrogate key of the site; fact_sales.site_id joins to it. Key of the Site level.
+      data_type: INT64
+      meta:
+        label: Site ID
+        logical_type: identifier
+        semantic_role: key
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Organization
+          level: Site
+      data_tests:
+      - not_null
+      - unique
+    - name: site_code
+      description: Short code of the distribution site. Not exposed in the model.
+      data_type: STRING
+      meta:
+        label: Site Code
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: site_name
+      description: Display name of the site (operating company name plus a location or site type); name
+        column of the Site level.
+      data_type: STRING
+      meta:
+        label: Site
+        logical_type: name
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        caveats:
+        - Stored names contain a company brand; avoid them in customer-facing material.
+      data_tests:
+      - not_null
+    - name: site_type
+      description: Type of distribution site.
+      data_type: STRING
+      meta:
+        label: Site Type
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        allowed_values:
+        - value: Broadline DC
+          meaning: Full-line distribution center
+        - value: Satellite DC
+          meaning: Smaller satellite facility
+        - value: Specialty Meat & Seafood
+          meaning: Specialty protein facility
+        - value: Chain Distribution DC
+          meaning: Facility serving national chain accounts
+      data_tests:
+      - not_null
+      - accepted_values:
+          values:
+          - Broadline DC
+          - Satellite DC
+          - Specialty Meat & Seafood
+          - Chain Distribution DC
+    - name: opco_id
+      description: Operating company that owns the site; joins to dim_operating_company.opco_id (the model's
+        snowflake link from Site to Operating Company).
+      data_type: INT64
+      meta:
+        label: OpCo ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_operating_company')
+          field: opco_id
+    - name: city
+      description: City of the site. Not exposed in the model.
+      data_type: STRING
+      meta:
+        label: City
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+    - name: state_province
+      description: State or province code of the site, for example 'MA'. Exposed in the model as the state_province
+        attribute (added without a label or description).
+      data_type: STRING
+      meta:
+        label: State / Province
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        example_values:
+        - MA
+        - NJ
+        - PA
+        - GA
+        - FL
+    - name: region
+      description: Region of the site. Not used by the model, which takes Region from dim_operating_company.
+      data_type: STRING
+      meta:
+        label: Region
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+    - name: country
+      description: Country of the site. Not used by the model.
+      data_type: STRING
+      meta:
+        label: Country
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+  - name: dim_category
+    description: Merchandise categories (e.g. Meat, Seafood, Produce) with their category group and a
+      protein flag. Products roll up to a category through dim_product.category_id; the plan fact joins
+      here directly, so plan is only meaningful at category level or above.
+    meta:
+      label: Product Category
+      role: dimension
+      scd_type: 1
+      grain: one row per merchandise category
+      business_purpose: Category and protein views of sales, margin and plan.
+      synonyms:
+      - category
+      - merchandise category
+      natural_key:
+      - category_id
+      refresh_cadence: static synthetic demo data, FY2024-FY2026
+      lineage:
+        source_file: BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_category (no CSV in
+          this bundle)
+        generator: not in this bundle (the original demo-data bundle archive is referenced by the SML
+          README but is not in the repo)
+        method: Synthetic foodservice-distribution data from a demo-data bundle generator; the semantic
+          model was built on it. Column meanings come from the SML datasets, dimensions and metrics and
+          the model README.
+      known_limitations:
+      - No declared primary key in the source; uniqueness of the natural key has not been verified.
+      - 'Row count unknown: no data or profile was available to this backfill.'
+      tags:
+      - dimension
+      derived_columns:
+      - name: protein_flag
+        expression: CASE WHEN dim_category.is_protein THEN 'Protein' ELSE 'Non-Protein' END
+        description: 'Readable protein flag on the category: ''Protein'' for Meat, Seafood and Poultry,
+          otherwise ''Non-Protein''.'
+    columns:
+    - name: category_id
+      description: Surrogate key of the category; dim_product and fact_sales_plan join to it. Key of the
+        Category level.
+      data_type: INT64
+      meta:
+        label: Category ID
+        logical_type: identifier
+        semantic_role: key
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Product Category
+          level: Category
+      data_tests:
+      - not_null
+      - unique
+    - name: category_name
+      description: Merchandise category name; name column of the Category level. Eleven categories have
+        FY2026 sales.
+      data_type: STRING
+      meta:
+        label: Category
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        synonyms:
+        - category
+        allowed_values:
+        - value: Meat
+          meaning: Protein
+        - value: Seafood
+          meaning: Protein
+        - value: Poultry
+          meaning: Protein
+        - value: Dairy & Eggs
+          meaning: Non-protein
+        - value: Produce
+          meaning: Non-protein
+        - value: Frozen Foods
+          meaning: Non-protein
+        - value: Canned & Dry Grocery
+          meaning: Non-protein
+        - value: Beverages
+          meaning: Non-protein
+        - value: Paper & Disposables
+          meaning: Non-food
+        - value: Chemicals & Janitorial
+          meaning: Non-food
+        - value: Equipment & Smallwares
+          meaning: Non-food
+      data_tests:
+      - not_null
+      - accepted_values:
+          values:
+          - Meat
+          - Seafood
+          - Poultry
+          - Dairy & Eggs
+          - Produce
+          - Frozen Foods
+          - Canned & Dry Grocery
+          - Beverages
+          - Paper & Disposables
+          - Chemicals & Janitorial
+          - Equipment & Smallwares
+    - name: category_group
+      description: Group of categories; top level of the Product Category hierarchy.
+      data_type: STRING
+      meta:
+        label: Category Group
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        allowed_values:
+        - value: Center of Plate
+          meaning: Center of Plate
+        - value: Fresh
+          meaning: Fresh
+        - value: Frozen
+          meaning: Frozen
+        - value: Grocery
+          meaning: Grocery
+        - value: Non-Food
+          meaning: Non-Food
+        hierarchy:
+          name: Product Category
+          level: Category Group
+      data_tests:
+      - not_null
+      - accepted_values:
+          values:
+          - Center of Plate
+          - Fresh
+          - Frozen
+          - Grocery
+          - Non-Food
+    - name: is_protein
+      description: True for center-of-plate protein categories (Meat, Seafood, Poultry).
+      data_type: BOOL
+      meta:
+        label: Is Protein
+        logical_type: boolean
+        semantic_role: flag
+        classification:
+          pii: none
+          sensitivity: internal
+        glossary_terms:
+        - Protein
+      data_tests:
+      - not_null
+  - name: dim_product
+    description: Products sold, each with an item number, description, brand, brand type (private label
+      or national brand), category, subcategory and pack size. The sales fact joins on product_id; the
+      product rolls up to dim_category through category_id.
+    meta:
+      label: Product
+      role: dimension
+      scd_type: 1
+      grain: one row per product (item number)
+      business_purpose: Category, subcategory and brand analysis, including the private-label (house brand)
+        mix.
+      synonyms:
+      - item
+      - SKU
+      - product
+      natural_key:
+      - product_id
+      refresh_cadence: static synthetic demo data, FY2024-FY2026
+      lineage:
+        source_file: BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_product (no CSV in
+          this bundle)
+        generator: not in this bundle (the original demo-data bundle archive is referenced by the SML
+          README but is not in the repo)
+        method: Synthetic foodservice-distribution data from a demo-data bundle generator; the semantic
+          model was built on it. Column meanings come from the SML datasets, dimensions and metrics and
+          the model README.
+      known_limitations:
+      - No declared primary key in the source; uniqueness of the natural key has not been verified.
+      - 'Row count unknown: no data or profile was available to this backfill.'
+      tags:
+      - dimension
+    columns:
+    - name: product_id
+      description: Surrogate key of the product; fact_sales.product_id joins to it. Key of the Product
+        level of both product hierarchies.
+      data_type: INT64
+      meta:
+        label: Product ID
+        logical_type: identifier
+        semantic_role: key
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Product Category
+          level: Product
+      data_tests:
+      - not_null
+      - unique
+    - name: supc
+      description: Distributor item number (seven digits stored as text, e.g. '4617682'); the model's
+        Item Number (SUPC) attribute.
+      data_type: STRING
+      meta:
+        label: Item Number
+        logical_type: identifier
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        synonyms:
+        - item number
+        - SUPC
+      data_tests:
+      - not_null
+    - name: product_description
+      description: Product description including pack, for example 'Beef Brisket Flat 2/10 lb'; name column
+        of the Product level.
+      data_type: STRING
+      meta:
+        label: Product
+        logical_type: name
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: brand_name
+      description: Brand of the product, including private-label tiers and national brands. The model
+        keys Brand Name on (brand_type, brand_name).
+      data_type: STRING
+      meta:
+        label: Brand Name
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Brand
+          level: Brand Name
+        example_values:
+        - Bayou Select
+        - Cascade Select
+      data_tests:
+      - not_null
+    - name: brand_type
+      description: 'Private label (the distributor''s house brand) vs ''National Brand''. The private-label
+        value''s stored label is a company brand, so it is not repeated here: select private label as
+        brand_type <> ''National Brand''. Top level of the Brand hierarchy.'
+      data_type: STRING
+      meta:
+        label: Brand Type
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        glossary_terms:
+        - Private Label
+        hierarchy:
+          name: Brand
+          level: Brand Type
+        example_values:
+        - National Brand
+        values_complete: false
+      data_tests:
+      - not_null
+    - name: category_id
+      description: Category of the product; joins to dim_category.category_id (snowflake link to the Category
+        level).
+      data_type: INT64
+      meta:
+        label: Category ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_category')
+          field: category_id
+    - name: subcategory
+      description: Subcategory within the category, for example Beef or Shellfish. Names repeat across
+        categories, so the model keys Subcategory on (category_id, subcategory).
+      data_type: STRING
+      meta:
+        label: Subcategory
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Product Category
+          level: Subcategory
+        example_values:
+        - Beef
+        - Pork
+        - Takeout
+      data_tests:
+      - not_null
+    - name: pack_size
+      description: Pack / case configuration, for example '2/10 lb'.
+      data_type: STRING
+      meta:
+        label: Pack Size
+        logical_type: text
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        example_values:
+        - 1/10 lb
+        - 2/10 lb
+        - 4/5 lb
+      data_tests:
+      - not_null
+    - name: supplier_id
+      description: Supplier of the product; joins to dim_supplier.supplier_id. Not used by the model,
+        which takes the supplier from fact_sales.supplier_id.
+      data_type: INT64
+      meta:
+        label: Primary Supplier ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_supplier')
+          field: supplier_id
+  - name: dim_customer
+    description: Customer ship-to accounts with customer type (Local vs National), segment, parent account,
+      home operating company, primary site, account dates and size tier. Customers are businesses (restaurants,
+      hotels, healthcare, education), not individuals. The sales fact joins on customer_id.
+    meta:
+      label: Customer
+      role: dimension
+      scd_type: 1
+      grain: one row per customer ship-to account
+      business_purpose: Customer Type > Customer Segment > Parent Account > Customer analysis, top-account
+        rankings and Local vs National margin comparisons.
+      synonyms:
+      - account
+      - ship-to
+      - customer
+      natural_key:
+      - customer_id
+      refresh_cadence: static synthetic demo data, FY2024-FY2026
+      lineage:
+        source_file: BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_customer (no CSV in
+          this bundle)
+        generator: not in this bundle (the original demo-data bundle archive is referenced by the SML
+          README but is not in the repo)
+        method: Synthetic foodservice-distribution data from a demo-data bundle generator; the semantic
+          model was built on it. Column meanings come from the SML datasets, dimensions and metrics and
+          the model README.
+      known_limitations:
+      - No declared primary key in the source; uniqueness of the natural key has not been verified.
+      - 'Row count unknown: no data or profile was available to this backfill.'
+      tags:
+      - dimension
+    columns:
+    - name: customer_id
+      description: Surrogate key of the ship-to account; fact_sales.customer_id joins to it. Key of the
+        Customer level. COUNT(DISTINCT) of it on fact_sales is the Active Customers metric.
+      data_type: INT64
+      meta:
+        label: Customer ID
+        logical_type: identifier
+        semantic_role: key
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Customer
+          level: Customer
+      data_tests:
+      - not_null
+      - unique
+    - name: customer_number
+      description: Account number, for example '001-108318' (prefix = operating company code).
+      data_type: STRING
+      meta:
+        label: Customer Number
+        logical_type: identifier
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: confidential
+      data_tests:
+      - not_null
+    - name: customer_name
+      description: Business name of the ship-to account, for example 'Bayside Inn & Suites'; name column
+        of the Customer level. Synthetic business names.
+      data_type: STRING
+      meta:
+        label: Customer
+        logical_type: name
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: confidential
+      data_tests:
+      - not_null
+    - name: customer_type
+      description: Local (street, independent operators) vs National (contract / chain accounts); top
+        level of the Customer hierarchy.
+      data_type: STRING
+      meta:
+        label: Customer Type
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        glossary_terms:
+        - Local vs National
+        allowed_values:
+        - value: Local
+          meaning: Street / independent customers, higher margin
+        - value: National
+          meaning: Contract and chain customers, lower margin
+        hierarchy:
+          name: Customer
+          level: Customer Type
+      data_tests:
+      - not_null
+      - accepted_values:
+          values:
+          - Local
+          - National
+    - name: customer_segment
+      description: Customer segment within the customer type, for example Restaurant - Independent, Restaurant
+        - Chain, Healthcare, Education. The model keys it on (customer_type, customer_segment).
+      data_type: STRING
+      meta:
+        label: Customer Segment
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Customer
+          level: Customer Segment
+        example_values:
+        - Restaurant - Chain
+        - Restaurant - Independent
+        - Hospitality & Lodging
+        - Retail & Convenience
+        - Business & Industry
+        values_complete: false
+      data_tests:
+      - not_null
+    - name: parent_account_name
+      description: Chain, group or GPO parent account; equals the customer for independents. The model
+        keys it on (customer_segment, parent_account_name).
+      data_type: STRING
+      meta:
+        label: Parent Account
+        logical_type: name
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: confidential
+        hierarchy:
+          name: Customer
+          level: Parent Account
+        example_values:
+        - Business & Industry GPO Account 1
+      data_tests:
+      - not_null
+    - name: home_opco_id
+      description: Operating company that owns the account; joins to dim_operating_company.opco_id. Not
+        used by the model (organization comes from the fact's site).
+      data_type: INT64
+      meta:
+        label: Home OpCo ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_operating_company')
+          field: opco_id
+    - name: primary_site_id
+      description: Distribution site that normally serves the account; joins to dim_site.site_id. Not
+        used by the model.
+      data_type: INT64
+      meta:
+        label: Primary Site ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_site')
+          field: site_id
+    - name: account_open_date
+      description: Date the account was opened. Not modeled.
+      data_type: DATE
+      meta:
+        label: Account Open Date
+        logical_type: date
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+    - name: account_close_date
+      description: Date the account was closed; NULL for open accounts. Not modeled.
+      data_type: DATE
+      meta:
+        label: Account Close Date
+        logical_type: date
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        null_meaning: Account is still open.
+    - name: size_tier
+      description: 'Account size tier by purchasing volume: A - Key, B - Core or C - Develop.'
+      data_type: STRING
+      meta:
+        label: Size Tier
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        allowed_values:
+        - value: A - Key
+          meaning: Key (largest) accounts
+        - value: B - Core
+          meaning: Core accounts
+        - value: C - Develop
+          meaning: Development accounts
+      data_tests:
+      - not_null
+      - accepted_values:
+          values:
+          - A - Key
+          - B - Core
+          - C - Develop
+  - name: dim_supplier
+    description: Suppliers / vendors with their type, primary category, headquarters country and whether
+      they pack private-label product. The sales fact joins on supplier_id.
+    meta:
+      label: Supplier
+      role: dimension
+      scd_type: 1
+      grain: one row per supplier (vendor)
+      business_purpose: Supplier rankings by Gross Profit and margin, and private-label packer analysis.
+      synonyms:
+      - vendor
+      - supplier
+      - manufacturer
+      natural_key:
+      - supplier_id
+      refresh_cadence: static synthetic demo data, FY2024-FY2026
+      lineage:
+        source_file: BigQuery atscale-sales-demo.foodservice_sales_margin_demo.dim_supplier (no CSV in
+          this bundle)
+        generator: not in this bundle (the original demo-data bundle archive is referenced by the SML
+          README but is not in the repo)
+        method: Synthetic foodservice-distribution data from a demo-data bundle generator; the semantic
+          model was built on it. Column meanings come from the SML datasets, dimensions and metrics and
+          the model README.
+      known_limitations:
+      - No declared primary key in the source; uniqueness of the natural key has not been verified.
+      - 'Row count unknown: no data or profile was available to this backfill.'
+      tags:
+      - dimension
+      derived_columns:
+      - name: private_label_packer_flag
+        expression: CASE WHEN dim_supplier.is_sysco_brand_packer THEN 'Private Label Packer' ELSE 'National
+          Brand Only' END
+        description: Readable private-label packer flag.
+    columns:
+    - name: supplier_id
+      description: Surrogate key of the supplier; fact_sales.supplier_id joins to it. Key of the Supplier
+        level.
+      data_type: INT64
+      meta:
+        label: Supplier ID
+        logical_type: identifier
+        semantic_role: key
+        classification:
+          pii: none
+          sensitivity: internal
+        hierarchy:
+          name: Supplier
+          level: Supplier
+      data_tests:
+      - not_null
+      - unique
+    - name: supplier_code
+      description: Vendor code, for example 'V101517'.
+      data_type: STRING
+      meta:
+        label: Supplier Code
+        logical_type: identifier
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: supplier_name
+      description: Supplier name (fictional), for example 'Summit Packing Co.'; name column of the Supplier
+        level.
+      data_type: STRING
+      meta:
+        label: Supplier
+        logical_type: name
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: supplier_type
+      description: Kind of supplier; top level of the Supplier hierarchy.
+      data_type: STRING
+      meta:
+        label: Supplier Type
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        allowed_values:
+        - value: Manufacturer
+          meaning: Manufacturer
+        - value: Packer / Processor
+          meaning: Packer / Processor
+        - value: Grower / Producer
+          meaning: Grower / Producer
+        hierarchy:
+          name: Supplier
+          level: Supplier Type
+      data_tests:
+      - not_null
+      - accepted_values:
+          values:
+          - Manufacturer
+          - Packer / Processor
+          - Grower / Producer
+    - name: primary_category_id
+      description: Main category the supplier sells; joins to dim_category.category_id. Not used by the
+        model.
+      data_type: INT64
+      meta:
+        label: Primary Category ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_category')
+          field: category_id
+    - name: hq_country
+      description: Supplier headquarters country.
+      data_type: STRING
+      meta:
+        label: Supplier HQ Country
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        example_values:
+        - USA
+        - Canada
+        - Mexico
+        - Vietnam
+        values_complete: false
+      data_tests:
+      - not_null
+    - name: is_sysco_brand_packer
+      description: True when the supplier packs the distributor's private-label (house brand) product.
+        The model shows it as the Private Label Packer attribute.
+      data_type: BOOL
+      meta:
+        label: Is Private Label Packer
+        logical_type: boolean
+        semantic_role: flag
+        classification:
+          pii: none
+          sensitivity: internal
+        glossary_terms:
+        - Private Label
+        caveats:
+        - The physical column name contains a company brand; it cannot be renamed without reloading the
+          data.
+      data_tests:
+      - not_null
+  - name: fact_sales
+    description: 'Invoice-line sales fact: one row per line of a customer invoice, with the invoice date,
+      customer, product, supplier, operating company and site, the order channel, cases shipped and returned,
+      and the raw dollar components (gross sales, discounts, returns, cost of goods sold). The governed
+      measures Net Sales, Gross Profit and Cases Sold are defined once in the semantic model as calculated
+      columns over these components; covers FY2024-FY2026 (2023-07-01 to 2026-06-30).'
+    meta:
+      label: Sales Invoice Lines
+      role: fact
+      fact_type: transaction
+      grain: one row per invoice line
+      business_purpose: Source of every actual sales, margin, volume and activity number in the model.
+      synonyms:
+      - sales
+      - invoices
+      - invoice lines
+      - transactions
+      natural_key:
+      - invoice_line_id
+      time_column: invoice_date_key
+      refresh_cadence: static synthetic demo data, FY2024-FY2026
+      lineage:
+        source_file: BigQuery atscale-sales-demo.foodservice_sales_margin_demo.fact_sales (no CSV in this
+          bundle)
+        generator: not in this bundle (the original demo-data bundle archive is referenced by the SML
+          README but is not in the repo)
+        method: Synthetic foodservice-distribution data from a demo-data bundle generator; the semantic
+          model was built on it. Column meanings come from the SML datasets, dimensions and metrics and
+          the model README.
+      known_limitations:
+      - No declared primary key in the source; uniqueness of the natural key has not been verified.
+      - 'Row count unknown: no data or profile was available to this backfill.'
+      example_questions:
+      - What were Net Sales and Gross Profit % by operating company in FY2026?
+      - Which suppliers generated the most Gross Profit?
+      tags:
+      - fact
+      derived_columns:
+      - name: net_sales_amount
+        expression: fact_sales.gross_sales_amount - fact_sales.discount_amount - fact_sales.return_amount
+        description: 'GOVERNED Net Sales of the line: gross sales less discounts less returns, in USD.'
+      - name: gross_profit_amount
+        expression: fact_sales.gross_sales_amount - fact_sales.discount_amount - fact_sales.return_amount
+          - fact_sales.cogs_amount
+        description: 'GOVERNED Gross Profit of the line: Net Sales less cost of goods sold, in USD.'
+      - name: cases_sold
+        expression: fact_sales.cases_shipped - fact_sales.cases_returned
+        description: 'GOVERNED Cases Sold of the line: cases shipped less cases returned.'
+    columns:
+    - name: invoice_line_id
+      description: Surrogate key of the invoice line. The Invoice Lines metric counts it.
+      data_type: INT64
+      meta:
+        label: Invoice Line ID
+        logical_type: identifier
+        semantic_role: key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - unique
+    - name: invoice_number
+      description: Invoice the line belongs to; many lines share one invoice. COUNT(DISTINCT invoice_number)
+        is the Invoice Count metric.
+      data_type: STRING
+      meta:
+        label: Invoice Number
+        logical_type: identifier
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: invoice_line_number
+      description: Position of the line within its invoice.
+      data_type: INT64
+      meta:
+        label: Invoice Line Number
+        logical_type: integer
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: invoice_date_key
+      description: Invoice date; joins to dim_date.date_key (Day level). All fiscal and calendar rollups
+        of actuals use this date.
+      data_type: INT64
+      meta:
+        label: Invoice Date Key
+        logical_type: date
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_date')
+          field: date_key
+    - name: customer_id
+      description: Ship-to customer; joins to dim_customer.customer_id.
+      data_type: INT64
+      meta:
+        label: Customer ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_customer')
+          field: customer_id
+    - name: product_id
+      description: Product sold; joins to dim_product.product_id.
+      data_type: INT64
+      meta:
+        label: Product ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_product')
+          field: product_id
+    - name: supplier_id
+      description: Supplier of the product on this line; joins to dim_supplier.supplier_id.
+      data_type: INT64
+      meta:
+        label: Supplier ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_supplier')
+          field: supplier_id
+    - name: opco_id
+      description: 'Operating company on the invoice; joins to dim_operating_company.opco_id. The model
+        does NOT use it: it reaches the operating company through site_id -> dim_site.opco_id. Use the
+        site path so results match the model.'
+      data_type: INT64
+      meta:
+        label: OpCo ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+        caveats:
+        - Whether this always equals dim_site.opco_id for the line's site has not been verified.
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_operating_company')
+          field: opco_id
+    - name: site_id
+      description: Shipping distribution site; joins to dim_site.site_id (the model's Organization join
+        at the Site level).
+      data_type: INT64
+      meta:
+        label: Site ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_site')
+          field: site_id
+    - name: order_channel
+      description: 'How the order was placed: ''Sales Consultant'', ''EDI'', or the distributor''s online
+        ordering platform (third value; its stored label is a company brand, so it is not repeated here).
+        Degenerate Order Channel dimension in the model.'
+      data_type: STRING
+      meta:
+        label: Order Channel
+        logical_type: category
+        semantic_role: attribute
+        classification:
+          pii: none
+          sensitivity: internal
+        example_values:
+        - Sales Consultant
+        - EDI
+        values_complete: false
+      data_tests:
+      - not_null
+    - name: cases_shipped
+      description: Cases delivered on the line before returns.
+      data_type: INT64
+      meta:
+        label: Cases Shipped
+        logical_type: count
+        semantic_role: measure
+        unit: cases
+        format: '#,##0'
+        aggregation: sum
+        additivity: additive
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: cases_returned
+      description: Cases credited back on the line.
+      data_type: INT64
+      meta:
+        label: Cases Returned
+        logical_type: count
+        semantic_role: measure
+        unit: cases
+        format: '#,##0'
+        aggregation: sum
+        additivity: additive
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+    - name: gross_sales_amount
+      description: Extended price of the line before discounts and returns, in USD.
+      data_type: NUMERIC
+      meta:
+        label: Gross Sales Amount
+        logical_type: currency
+        semantic_role: measure
+        unit: USD
+        format: $#,##0.00
+        aggregation: sum
+        additivity: additive
+        classification:
+          pii: none
+          sensitivity: confidential
+      data_tests:
+      - not_null
+    - name: discount_amount
+      description: Off-invoice discounts and allowances on the line, in USD; subtracted from gross sales
+        to get Net Sales.
+      data_type: NUMERIC
+      meta:
+        label: Discount Amount
+        logical_type: currency
+        semantic_role: measure
+        unit: USD
+        format: $#,##0.00
+        aggregation: sum
+        additivity: additive
+        classification:
+          pii: none
+          sensitivity: confidential
+      data_tests:
+      - not_null
+    - name: return_amount
+      description: Credit for returned cases at net price, in USD; subtracted from gross sales to get
+        Net Sales.
+      data_type: NUMERIC
+      meta:
+        label: Return Amount
+        logical_type: currency
+        semantic_role: measure
+        unit: USD
+        format: $#,##0.00
+        aggregation: sum
+        additivity: additive
+        classification:
+          pii: none
+          sensitivity: confidential
+      data_tests:
+      - not_null
+    - name: cogs_amount
+      description: Cost of goods sold for the cases the customer kept, in USD.
+      data_type: NUMERIC
+      meta:
+        label: COGS Amount
+        logical_type: currency
+        semantic_role: measure
+        unit: USD
+        format: $#,##0.00
+        aggregation: sum
+        additivity: additive
+        classification:
+          pii: none
+          sensitivity: confidential
+        synonyms:
+        - COGS
+        - cost of goods sold
+      data_tests:
+      - not_null
+  - name: fact_sales_plan
+    description: 'Monthly plan (budget) of Net Sales, Gross Profit and cases, by operating company and
+      category. plan_month_key is the first day of the fiscal period and joins to dim_date, so plan rolls
+      up to fiscal period, quarter and year. Plan has no site, product, customer, supplier or order-channel
+      detail: in the model, plan values repeat below Operating Company and Category (unrelated dimensions:
+      repeat).'
+    meta:
+      label: Sales Plan
+      role: fact
+      fact_type: periodic_snapshot
+      grain: one row per fiscal period x operating company x category
+      business_purpose: Plan-versus-actual comparisons of Net Sales and Gross Profit at region, operating
+        company, category and fiscal-period grain.
+      synonyms:
+      - plan
+      - budget
+      - target
+      natural_key:
+      - plan_id
+      time_column: plan_month_key
+      refresh_cadence: static synthetic demo data, FY2024-FY2026
+      lineage:
+        source_file: BigQuery atscale-sales-demo.foodservice_sales_margin_demo.fact_sales_plan (no CSV
+          in this bundle)
+        generator: not in this bundle (the original demo-data bundle archive is referenced by the SML
+          README but is not in the repo)
+        method: Synthetic foodservice-distribution data from a demo-data bundle generator; the semantic
+          model was built on it. Column meanings come from the SML datasets, dimensions and metrics and
+          the model README.
+      known_limitations:
+      - No declared primary key in the source; uniqueness of the natural key has not been verified.
+      - 'Row count unknown: no data or profile was available to this backfill.'
+      - Plan exists only at operating company x category x fiscal period; below that grain the model repeats
+        plan values.
+      example_questions:
+      - How did Gross Profit compare with plan by region in H2 FY2026?
+      tags:
+      - fact
+    columns:
+    - name: plan_id
+      description: Surrogate key of the plan row.
+      data_type: INT64
+      meta:
+        label: Plan ID
+        logical_type: identifier
+        semantic_role: key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - unique
+    - name: plan_month_key
+      description: First day of the fiscal period the plan covers; joins to dim_date.date_key.
+      data_type: INT64
+      meta:
+        label: Plan Month Key
+        logical_type: date
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_date')
+          field: date_key
+    - name: opco_id
+      description: Operating company of the plan; joins to dim_operating_company.opco_id (the model's
+        Operating Company level).
+      data_type: INT64
+      meta:
+        label: OpCo ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_operating_company')
+          field: opco_id
+    - name: category_id
+      description: Category of the plan; joins to dim_category.category_id (the model's Category level).
+      data_type: INT64
+      meta:
+        label: Category ID
+        logical_type: foreign_key
+        semantic_role: foreign_key
+        classification:
+          pii: none
+          sensitivity: internal
+      data_tests:
+      - not_null
+      - relationships:
+          to: source('foodservice_sales_margin', 'dim_category')
+          field: category_id
+    - name: net_sales_plan
+      description: Planned Net Sales for the period, OpCo and category, in USD.
+      data_type: NUMERIC
+      meta:
+        label: Net Sales Plan
+        logical_type: currency
+        semantic_role: measure
+        unit: USD
+        format: $#,##0.00
+        aggregation: sum
+        additivity: additive
+        classification:
+          pii: none
+          sensitivity: confidential
+        glossary_terms:
+        - Plan
+      data_tests:
+      - not_null
+    - name: gross_profit_plan
+      description: Planned Gross Profit for the period, OpCo and category, in USD.
+      data_type: NUMERIC
+      meta:
+        label: Gross Profit Plan
+        logical_type: currency
+        semantic_role: measure
+        unit: USD
+        format: $#,##0.00
+        aggregation: sum
+        additivity: additive
+        classification:
+          pii: none
+          sensitivity: confidential
+        glossary_terms:
+        - Plan
+      data_tests:
+      - not_null
+    - name: cases_plan
+      description: Planned cases sold for the period, OpCo and category.
+      data_type: INT64
+      meta:
+        label: Cases Plan
+        logical_type: count
+        semantic_role: measure
+        unit: cases
+        format: '#,##0'
+        aggregation: sum
+        additivity: additive
+        classification:
+          pii: none
+          sensitivity: internal
+        glossary_terms:
+        - Plan
+      data_tests:
+      - not_null

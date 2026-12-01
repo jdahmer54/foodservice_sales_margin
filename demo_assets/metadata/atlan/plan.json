@@ -1,0 +1,760 @@
+{
+  "slug": "foodservice_sales_margin",
+  "connector": "bigquery",
+  "database": "atscale-sales-demo",
+  "schema": "foodservice_sales_margin_demo",
+  "glossary": {
+    "name": "Foodservice Sales & Margin Analytics (demo)",
+    "description": "Synthetic invoice-line sales and monthly plan data for a broadline foodservice distributor, in a star schema of two facts (fact_sales, fact_sales_plan) and seven dimensions (date with a July-June fiscal calendar, operating company, distribution site, category, product, customer, supplier). It covers fiscal years FY2024 to FY2026 (2023-07-01 to 2026-06-30) for 23 operating companies in three business segments, with about $309M of Net Sales and 4.2M cases in FY2026. It answers revenue, gross profit, margin, volume, private-label mix, customer-type, supplier and plan-versus-actual questions by organization, product, customer and fiscal period. The data lives in BigQuery (atscale-sales-demo.foodservice_sales_margin_demo) behind an AtScale SML model; this catalog was backfilled from that model and its README without access to the data."
+  },
+  "terms": [
+    {
+      "name": "Net Sales",
+      "abbreviation": "",
+      "description": "Revenue after off-invoice discounts and returns: gross sales - discounts - returns, in USD. Defined once in the semantic model. Business rules: Never use gross_sales_amount as revenue. Sum the components per line, then aggregate. Synonyms: revenue, sales, net revenue. Metrics: net_sales, gross_sales, discounts, returns."
+    },
+    {
+      "name": "Gross Profit",
+      "abbreviation": "GP",
+      "description": "Net Sales less cost of goods sold, in USD. Business rules: Additive. Margin dollars, not a percentage. Synonyms: GP, margin dollars. Metrics: gross_profit, cost_of_goods_sold."
+    },
+    {
+      "name": "Gross Profit %",
+      "abbreviation": "GP%",
+      "description": "Gross Profit divided by Net Sales for the slice being reported. Business rules: Ratio of sums at the query grain. Averaging line or row margins, or dividing by gross sales, gives different and wrong numbers (FY2026 governed 17.78%). Synonyms: gross margin, margin %, GP%. Metrics: gross_profit_pct, gross_profit_pct_prior_year, gross_profit_pct_change_vs_py, gross_profit_pct_plan."
+    },
+    {
+      "name": "Cases Sold",
+      "abbreviation": "",
+      "description": "Cases shipped less cases returned; the governed volume measure. Business rules: Use Cases Sold, not Cases Shipped, for volume and per-case ratios. Synonyms: cases, volume. Metrics: cases_sold, cases_shipped, cases_returned."
+    },
+    {
+      "name": "Private Label",
+      "abbreviation": "",
+      "description": "Products sold under the distributor's own (house) brands, as opposed to national brands; dim_product.brand_type <> 'National Brand'. Business rules: Private label carries a much higher Gross Profit % than national brands (23.08% vs 15.02% in FY2026), so mix shifts toward it raise margin. Synonyms: house brand, own brand, exclusive brand. Metrics: cases_sold."
+    },
+    {
+      "name": "Local vs National",
+      "abbreviation": "",
+      "description": "Customer type: Local (street, independent operators) vs National (contract and chain accounts). Business rules: Local customers earn about twice the Gross Profit % of National customers. Synonyms: street vs contract, customer type. Metrics: gross_profit_pct, net_sales_per_case."
+    },
+    {
+      "name": "Protein",
+      "abbreviation": "",
+      "description": "Center-of-plate protein categories: Meat, Seafood and Poultry (dim_category.is_protein). Synonyms: center of plate, proteins. Metrics: gross_profit_pct."
+    },
+    {
+      "name": "Operating Company",
+      "abbreviation": "OpCo",
+      "description": "A distribution business unit that sells to and serves customers; it owns one or more distribution sites. Synonyms: OpCo, business unit."
+    },
+    {
+      "name": "Fiscal Year",
+      "abbreviation": "FY",
+      "description": "July-June year named by its ending calendar year (FY2026 = July 2025 - June 2026). Business rules: Q3 + Q4 = second half (January-June). Prior-year comparisons use the same fiscal period one fiscal year earlier. Synonyms: FY."
+    },
+    {
+      "name": "Prior Year",
+      "abbreviation": "PY",
+      "description": "The same fiscal period one fiscal year earlier. Synonyms: last year, LY, year over year. Metrics: net_sales_prior_year, gross_profit_prior_year, net_sales_yoy_growth_pct, gross_profit_pct_change_vs_py."
+    },
+    {
+      "name": "Plan",
+      "abbreviation": "",
+      "description": "Monthly budget of Net Sales, Gross Profit and cases by operating company and category. Business rules: Compare to actuals only at operating company / region / segment x category x fiscal period or above. Synonyms: budget, target, forecast. Metrics: net_sales_plan, gross_profit_plan, net_sales_vs_plan_pct, gross_profit_vs_plan_pct."
+    }
+  ],
+  "tables": [
+    {
+      "name": "dim_date",
+      "description": "Calendar day dimension with both a July-June fiscal calendar and a January-December calendar. The fiscal year is named by the calendar year in which it ends (FY2026 = 2025-07-01 to 2026-06-30). Both facts join here at the day level: sales on invoice_date_key, plan on plan_month_key (the first day of each fiscal period). Grain: one row per calendar day. Gives every sales and plan number a shared time axis so fiscal-year, quarter, period and calendar rollups and year-over-year comparisons line up across actuals and plan. Also called: calendar, date dimension, fiscal calendar.",
+      "columns": [
+        {
+          "name": "date_key",
+          "description": "Surrogate key of the calendar day (an integer, by its use as plan_month_key most likely YYYYMMDD). fact_sales.invoice_date_key and fact_sales_plan.plan_month_key join to it; it is the key of the Day level in both the Fiscal Calendar and Calendar hierarchies.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "full_date",
+          "description": "The calendar date this row describes. It is the display name of the Day level in the semantic model. Also called: date, day.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "day_of_week_num",
+          "description": "Number of the weekday within the week. The convention (which day is 1) is not documented in the SML; sort by it rather than relying on specific values.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "day_of_week_name",
+          "description": "Weekday name (Monday to Sunday); the model's Day of Week attribute. Also called: weekday.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "is_weekend",
+          "description": "True when the date falls on a Saturday or Sunday. The model shows it as the Weekday or Weekend attribute (weekend_flag).",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "week_start_date",
+          "description": "First day of the week that contains the date. Not used by the semantic model.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "calendar_month_num",
+          "description": "Calendar month number, 1 = January to 12 = December.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "calendar_month_name",
+          "description": "Calendar month name (January to December); the model's Month Name attribute. Also called: month name.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "calendar_quarter",
+          "description": "Calendar quarter number 1-4 (Q1 = January-March).",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "calendar_year",
+          "description": "Calendar year (January-December); top level of the Calendar hierarchy.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "year_month",
+          "description": "Calendar month as a sortable text key (the key of the model's Calendar Month level; its exact format, likely 'YYYY-MM', is not documented in the SML).",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "month_start_date",
+          "description": "First day of the calendar month that contains the date. Not used by the semantic model.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "fiscal_year",
+          "description": "Fiscal year July-June, named by its ending year (2026 = 2025-07-01 to 2026-06-30). Key of the Fiscal Year level; the data covers 2024-2026. Values: 2024 = 2023-07-01 to 2024-06-30; 2025 = 2024-07-01 to 2025-06-30; 2026 = 2025-07-01 to 2026-06-30 (latest, current year). Also called: FY.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "fiscal_year_label",
+          "description": "Display label of the fiscal year, for example 'FY2026'. Filter on this text in the AtScale model (the Fiscal Year attribute returns it). Example values (not complete): FY2024, FY2025, FY2026.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "fiscal_quarter",
+          "description": "Quarter number within the fiscal year, 1-4 (Q1 = July-September, Q3 = January-March). Q3+Q4 = the second half (H2) of the fiscal year.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "fiscal_quarter_label",
+          "description": "Fiscal quarter label, for example 'FY2026 Q3' (= January-March 2026). Key and name of the Fiscal Quarter level. Example values (not complete): FY2024 Q1, FY2026 Q3.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "fiscal_month_num",
+          "description": "Period (month) number within the fiscal year, 1 = July to 12 = June.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "fiscal_period_label",
+          "description": "Fiscal period label, for example 'FY2026 P07' (= January 2026). Key and name of the Fiscal Period level. Example values (not complete): FY2024 P01, FY2026 P07.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        }
+      ]
+    },
+    {
+      "name": "dim_operating_company",
+      "description": "Operating companies (OpCos), the distribution business units that sell to customers, with their business segment, region, country and headquarters city. 23 OpCos have sales in FY2026 across three business segments: U.S. Foodservice, International Foodservice and a chain-distribution segment that serves national restaurant chains. The plan fact joins here directly; the sales fact reaches it through dim_site. Grain: one row per operating company (OpCo). Supports the Business Segment > Region > Operating Company > Site rollup for sales, margin and plan-versus-actual comparisons. Also called: OpCo, operating company, business unit.",
+      "columns": [
+        {
+          "name": "opco_id",
+          "description": "Surrogate key of the operating company. dim_site.opco_id and fact_sales_plan.opco_id join to it; it is the key of the Operating Company level.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "opco_code",
+          "description": "Three-digit operating company code stored as text, for example '001'. U.S. Foodservice OpCos are 001-016, International 101-104 and the chain-distribution segment 201-203. Use it to name an OpCo in shared material. Example values (not complete): 001, 010, 101, 201.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "opco_name",
+          "description": "Operating company display name; name column of the Operating Company level. The stored names carry the distributor's brand plus a city or region.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "business_segment",
+          "description": "Reporting segment of the OpCo and top level of the Organization hierarchy: 'U.S. Foodservice', 'International Foodservice', and a third value for the chain-distribution segment (national restaurant chains, structurally lower margin, about 7.7% Gross Profit % in FY2026). The third value's stored label is a company brand, so it is not repeated here: select it as business_segment NOT IN ('U.S. Foodservice', 'International Foodservice'). Example values (not complete): U.S. Foodservice, International Foodservice.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "region",
+          "description": "Sales region within the business segment. The model keys the Region level on (business_segment, region) because the same region name (Midwest, Southeast, West) exists in more than one segment; group by both columns. The Region Name attribute slices across segments. Values: Northeast = U.S. Northeast; Southeast = U.S. Southeast (also a chain-distribution region); Midwest = U.S. Midwest (also a chain-distribution region); Southwest = U.S. Southwest; West = U.S. West (also a chain-distribution region); Canada = International: Canada; UK & Ireland = International: United Kingdom and Ireland.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "country",
+          "description": "Country of the operating company. Values: USA = USA; Canada = Canada; United Kingdom = United Kingdom; Ireland = Ireland.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "city",
+          "description": "Headquarters city of the operating company. Not exposed in the semantic model.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "state_province",
+          "description": "State or province of the operating company headquarters. Not exposed in the model (the model's state_province attribute comes from dim_site).",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        }
+      ]
+    },
+    {
+      "name": "dim_site",
+      "description": "Distribution sites (DCs). Each site belongs to exactly one operating company through opco_id. The sales fact joins here on site_id, which is how the model reaches Operating Company, Region and Business Segment for actuals. Grain: one row per distribution site (distribution center). Lowest level of the Organization hierarchy; supports site-type comparisons (broadline, satellite, specialty meat and seafood, chain distribution). Also called: DC, distribution center, site, warehouse.",
+      "columns": [
+        {
+          "name": "site_id",
+          "description": "Surrogate key of the site; fact_sales.site_id joins to it. Key of the Site level.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "site_code",
+          "description": "Short code of the distribution site. Not exposed in the model.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "site_name",
+          "description": "Display name of the site (operating company name plus a location or site type); name column of the Site level.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "site_type",
+          "description": "Type of distribution site. Values: Broadline DC = Full-line distribution center; Satellite DC = Smaller satellite facility; Specialty Meat & Seafood = Specialty protein facility; Chain Distribution DC = Facility serving national chain accounts.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "opco_id",
+          "description": "Operating company that owns the site; joins to dim_operating_company.opco_id (the model's snowflake link from Site to Operating Company).",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "city",
+          "description": "City of the site. Not exposed in the model.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "state_province",
+          "description": "State or province code of the site, for example 'MA'. Exposed in the model as the state_province attribute (added without a label or description). Example values (not complete): MA, NJ, PA, GA, FL.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "region",
+          "description": "Region of the site. Not used by the model, which takes Region from dim_operating_company.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "country",
+          "description": "Country of the site. Not used by the model.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        }
+      ]
+    },
+    {
+      "name": "dim_category",
+      "description": "Merchandise categories (e.g. Meat, Seafood, Produce) with their category group and a protein flag. Products roll up to a category through dim_product.category_id; the plan fact joins here directly, so plan is only meaningful at category level or above. Grain: one row per merchandise category. Category and protein views of sales, margin and plan. Also called: category, merchandise category.",
+      "columns": [
+        {
+          "name": "category_id",
+          "description": "Surrogate key of the category; dim_product and fact_sales_plan join to it. Key of the Category level.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "category_name",
+          "description": "Merchandise category name; name column of the Category level. Eleven categories have FY2026 sales. Values: Meat = Protein; Seafood = Protein; Poultry = Protein; Dairy & Eggs = Non-protein; Produce = Non-protein; Frozen Foods = Non-protein; Canned & Dry Grocery = Non-protein; Beverages = Non-protein; Paper & Disposables = Non-food; Chemicals & Janitorial = Non-food; Equipment & Smallwares = Non-food. Also called: category.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "category_group",
+          "description": "Group of categories; top level of the Product Category hierarchy. Values: Center of Plate = Center of Plate; Fresh = Fresh; Frozen = Frozen; Grocery = Grocery; Non-Food = Non-Food.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "is_protein",
+          "description": "True for center-of-plate protein categories (Meat, Seafood, Poultry).",
+          "terms": [
+            "Protein"
+          ],
+          "pii": "none",
+          "sensitivity": "internal"
+        }
+      ]
+    },
+    {
+      "name": "dim_product",
+      "description": "Products sold, each with an item number, description, brand, brand type (private label or national brand), category, subcategory and pack size. The sales fact joins on product_id; the product rolls up to dim_category through category_id. Grain: one row per product (item number). Category, subcategory and brand analysis, including the private-label (house brand) mix. Also called: item, SKU, product.",
+      "columns": [
+        {
+          "name": "product_id",
+          "description": "Surrogate key of the product; fact_sales.product_id joins to it. Key of the Product level of both product hierarchies.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "supc",
+          "description": "Distributor item number (seven digits stored as text, e.g. '4617682'); the model's Item Number (SUPC) attribute. Also called: item number, SUPC.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "product_description",
+          "description": "Product description including pack, for example 'Beef Brisket Flat 2/10 lb'; name column of the Product level.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "brand_name",
+          "description": "Brand of the product, including private-label tiers and national brands. The model keys Brand Name on (brand_type, brand_name). Example values (not complete): Bayou Select, Cascade Select.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "brand_type",
+          "description": "Private label (the distributor's house brand) vs 'National Brand'. The private-label value's stored label is a company brand, so it is not repeated here: select private label as brand_type <> 'National Brand'. Top level of the Brand hierarchy. Example values (not complete): National Brand.",
+          "terms": [
+            "Private Label"
+          ],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "category_id",
+          "description": "Category of the product; joins to dim_category.category_id (snowflake link to the Category level).",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "subcategory",
+          "description": "Subcategory within the category, for example Beef or Shellfish. Names repeat across categories, so the model keys Subcategory on (category_id, subcategory). Example values (not complete): Beef, Pork, Takeout.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "pack_size",
+          "description": "Pack / case configuration, for example '2/10 lb'. Example values (not complete): 1/10 lb, 2/10 lb, 4/5 lb.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "supplier_id",
+          "description": "Supplier of the product; joins to dim_supplier.supplier_id. Not used by the model, which takes the supplier from fact_sales.supplier_id.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        }
+      ]
+    },
+    {
+      "name": "dim_customer",
+      "description": "Customer ship-to accounts with customer type (Local vs National), segment, parent account, home operating company, primary site, account dates and size tier. Customers are businesses (restaurants, hotels, healthcare, education), not individuals. The sales fact joins on customer_id. Grain: one row per customer ship-to account. Customer Type > Customer Segment > Parent Account > Customer analysis, top-account rankings and Local vs National margin comparisons. Also called: account, ship-to, customer.",
+      "columns": [
+        {
+          "name": "customer_id",
+          "description": "Surrogate key of the ship-to account; fact_sales.customer_id joins to it. Key of the Customer level. COUNT(DISTINCT) of it on fact_sales is the Active Customers metric.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "customer_number",
+          "description": "Account number, for example '001-108318' (prefix = operating company code).",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "confidential"
+        },
+        {
+          "name": "customer_name",
+          "description": "Business name of the ship-to account, for example 'Bayside Inn & Suites'; name column of the Customer level. Synthetic business names.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "confidential"
+        },
+        {
+          "name": "customer_type",
+          "description": "Local (street, independent operators) vs National (contract / chain accounts); top level of the Customer hierarchy. Values: Local = Street / independent customers, higher margin; National = Contract and chain customers, lower margin.",
+          "terms": [
+            "Local vs National"
+          ],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "customer_segment",
+          "description": "Customer segment within the customer type, for example Restaurant - Independent, Restaurant - Chain, Healthcare, Education. The model keys it on (customer_type, customer_segment). Example values (not complete): Restaurant - Chain, Restaurant - Independent, Hospitality & Lodging, Retail & Convenience, Business & Industry.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "parent_account_name",
+          "description": "Chain, group or GPO parent account; equals the customer for independents. The model keys it on (customer_segment, parent_account_name). Example values (not complete): Business & Industry GPO Account 1.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "confidential"
+        },
+        {
+          "name": "home_opco_id",
+          "description": "Operating company that owns the account; joins to dim_operating_company.opco_id. Not used by the model (organization comes from the fact's site).",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "primary_site_id",
+          "description": "Distribution site that normally serves the account; joins to dim_site.site_id. Not used by the model.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "account_open_date",
+          "description": "Date the account was opened. Not modeled.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "account_close_date",
+          "description": "Date the account was closed; NULL for open accounts. Not modeled.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "size_tier",
+          "description": "Account size tier by purchasing volume: A - Key, B - Core or C - Develop. Values: A - Key = Key (largest) accounts; B - Core = Core accounts; C - Develop = Development accounts.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        }
+      ]
+    },
+    {
+      "name": "dim_supplier",
+      "description": "Suppliers / vendors with their type, primary category, headquarters country and whether they pack private-label product. The sales fact joins on supplier_id. Grain: one row per supplier (vendor). Supplier rankings by Gross Profit and margin, and private-label packer analysis. Also called: vendor, supplier, manufacturer.",
+      "columns": [
+        {
+          "name": "supplier_id",
+          "description": "Surrogate key of the supplier; fact_sales.supplier_id joins to it. Key of the Supplier level.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "supplier_code",
+          "description": "Vendor code, for example 'V101517'.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "supplier_name",
+          "description": "Supplier name (fictional), for example 'Summit Packing Co.'; name column of the Supplier level.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "supplier_type",
+          "description": "Kind of supplier; top level of the Supplier hierarchy. Values: Manufacturer = Manufacturer; Packer / Processor = Packer / Processor; Grower / Producer = Grower / Producer.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "primary_category_id",
+          "description": "Main category the supplier sells; joins to dim_category.category_id. Not used by the model.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "hq_country",
+          "description": "Supplier headquarters country. Example values (not complete): USA, Canada, Mexico, Vietnam.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "is_sysco_brand_packer",
+          "description": "True when the supplier packs the distributor's private-label (house brand) product. The model shows it as the Private Label Packer attribute.",
+          "terms": [
+            "Private Label"
+          ],
+          "pii": "none",
+          "sensitivity": "internal"
+        }
+      ]
+    },
+    {
+      "name": "fact_sales",
+      "description": "Invoice-line sales fact: one row per line of a customer invoice, with the invoice date, customer, product, supplier, operating company and site, the order channel, cases shipped and returned, and the raw dollar components (gross sales, discounts, returns, cost of goods sold). The governed measures Net Sales, Gross Profit and Cases Sold are defined once in the semantic model as calculated columns over these components; covers FY2024-FY2026 (2023-07-01 to 2026-06-30). Grain: one row per invoice line. Source of every actual sales, margin, volume and activity number in the model. Also called: sales, invoices, invoice lines, transactions.",
+      "columns": [
+        {
+          "name": "invoice_line_id",
+          "description": "Surrogate key of the invoice line. The Invoice Lines metric counts it.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "invoice_number",
+          "description": "Invoice the line belongs to; many lines share one invoice. COUNT(DISTINCT invoice_number) is the Invoice Count metric.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "invoice_line_number",
+          "description": "Position of the line within its invoice.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "invoice_date_key",
+          "description": "Invoice date; joins to dim_date.date_key (Day level). All fiscal and calendar rollups of actuals use this date.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "customer_id",
+          "description": "Ship-to customer; joins to dim_customer.customer_id.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "product_id",
+          "description": "Product sold; joins to dim_product.product_id.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "supplier_id",
+          "description": "Supplier of the product on this line; joins to dim_supplier.supplier_id.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "opco_id",
+          "description": "Operating company on the invoice; joins to dim_operating_company.opco_id. The model does NOT use it: it reaches the operating company through site_id -> dim_site.opco_id. Use the site path so results match the model.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "site_id",
+          "description": "Shipping distribution site; joins to dim_site.site_id (the model's Organization join at the Site level).",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "order_channel",
+          "description": "How the order was placed: 'Sales Consultant', 'EDI', or the distributor's online ordering platform (third value; its stored label is a company brand, so it is not repeated here). Degenerate Order Channel dimension in the model. Example values (not complete): Sales Consultant, EDI.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "cases_shipped",
+          "description": "Cases delivered on the line before returns. Aggregation: sum (additive). Unit: cases.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "cases_returned",
+          "description": "Cases credited back on the line. Aggregation: sum (additive). Unit: cases.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "gross_sales_amount",
+          "description": "Extended price of the line before discounts and returns, in USD. Aggregation: sum (additive). Unit: USD.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "confidential"
+        },
+        {
+          "name": "discount_amount",
+          "description": "Off-invoice discounts and allowances on the line, in USD; subtracted from gross sales to get Net Sales. Aggregation: sum (additive). Unit: USD.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "confidential"
+        },
+        {
+          "name": "return_amount",
+          "description": "Credit for returned cases at net price, in USD; subtracted from gross sales to get Net Sales. Aggregation: sum (additive). Unit: USD.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "confidential"
+        },
+        {
+          "name": "cogs_amount",
+          "description": "Cost of goods sold for the cases the customer kept, in USD. Aggregation: sum (additive). Unit: USD. Also called: COGS, cost of goods sold.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "confidential"
+        }
+      ]
+    },
+    {
+      "name": "fact_sales_plan",
+      "description": "Monthly plan (budget) of Net Sales, Gross Profit and cases, by operating company and category. plan_month_key is the first day of the fiscal period and joins to dim_date, so plan rolls up to fiscal period, quarter and year. Plan has no site, product, customer, supplier or order-channel detail: in the model, plan values repeat below Operating Company and Category (unrelated dimensions: repeat). Grain: one row per fiscal period x operating company x category. Plan-versus-actual comparisons of Net Sales and Gross Profit at region, operating company, category and fiscal-period grain. Also called: plan, budget, target.",
+      "columns": [
+        {
+          "name": "plan_id",
+          "description": "Surrogate key of the plan row.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "plan_month_key",
+          "description": "First day of the fiscal period the plan covers; joins to dim_date.date_key.",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "opco_id",
+          "description": "Operating company of the plan; joins to dim_operating_company.opco_id (the model's Operating Company level).",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "category_id",
+          "description": "Category of the plan; joins to dim_category.category_id (the model's Category level).",
+          "terms": [],
+          "pii": "none",
+          "sensitivity": "internal"
+        },
+        {
+          "name": "net_sales_plan",
+          "description": "Planned Net Sales for the period, OpCo and category, in USD. Aggregation: sum (additive). Unit: USD.",
+          "terms": [
+            "Plan"
+          ],
+          "pii": "none",
+          "sensitivity": "confidential"
+        },
+        {
+          "name": "gross_profit_plan",
+          "description": "Planned Gross Profit for the period, OpCo and category, in USD. Aggregation: sum (additive). Unit: USD.",
+          "terms": [
+            "Plan"
+          ],
+          "pii": "none",
+          "sensitivity": "confidential"
+        },
+        {
+          "name": "cases_plan",
+          "description": "Planned cases sold for the period, OpCo and category. Aggregation: sum (additive). Unit: cases.",
+          "terms": [
+            "Plan"
+          ],
+          "pii": "none",
+          "sensitivity": "internal"
+        }
+      ]
+    }
+  ]
+}
